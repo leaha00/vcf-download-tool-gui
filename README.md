@@ -23,7 +23,7 @@ If you're coming from 1.5.2, quite a lot has changed
 - **A new look**, everything you pick is now in the top bar, and it's dark mode only
 - **Supplemental Downloads**, the OCI artifacts and ESX now have their own page, rather than being buried in the Type dropdown
 - **Cached lists**, no more staring at a blank table while the CLI thinks about it
-- **Scheduled refresh**, on by default, Sundays at 03:00
+- **Scheduled Refresh**, on by default, Sundays at 03:00
 - **A much better Downloads page**, with speed, ETA and how long everything took
 - **Downloaded detection** now works for VKR, Supervisor, the VCF CLI and Avi
 - **Sensible file permissions**, the app no longer sets your whole depot to `777`, see [File Permissions](#file-permissions)
@@ -96,7 +96,7 @@ Click **Settings**, and work down the page
 
 ### 1 - Upload The CLI
 
-Choose the `.tar.gz` you downloaded from Broadcom and click **Upload & install**
+Choose the `.tar.gz` you downloaded from Broadcom and click **Upload & Install**
 
 It gets checked before it replaces anything, so a bad upload won't break a working one, when a new version comes out, just upload it the same way
 
@@ -104,9 +104,9 @@ It gets checked before it replaces anything, so a bad upload won't break a worki
 
 Your activation code is tied to a depot ID
 
-If you've used the CLI before, paste your existing ID in and click **Use this ID**, a new one won't work with an old code
+If you've used the CLI before, paste your existing ID in and click **Use This ID**, a new one won't work with an old code
 
-If not, click **Generate a new one instead**, give it a minute, and follow the registration link it gives you
+If not, click **Generate A New One Instead**, give it a minute, and follow the registration link it gives you
 
 ### 3 - Activation Code
 
@@ -116,7 +116,7 @@ The first time round it lists everything in the background, this takes a while, 
 
 ## Downloading Things
 
-Pick a release on the left, choose your SKU and Type in the top bar, tick what you want and click **Download selected**
+Pick a release on the left, choose your SKU and Type in the top bar, tick what you want and click **Download Selected**
 
 Anything you already have is highlighted and marked as Downloaded, you can search by name, and click a column heading to sort
 
@@ -130,14 +130,14 @@ This is the stuff that isn't really tied to one release, pick what you're after 
 - vSphere Supervisor
 - vSphere Kubernetes Service (VKS)
 - Supervisor Services
-- VCF CLI and plugins
+- VCF CLI and Plugins
 - VCF Services
 - Data Services Manager (DSM)
 - ESX base images, drivers, vendor add-ons and VMware Tools, for ESX 8.0 and newer
 
 ![Supplemental Downloads showing the Kubernetes releases](images/supplemental.png)
 
-Each item is listed once, and the **Listed for release** column shows which VCF releases it belongs to
+Each item is listed once, and the **Listed For Release** column shows which VCF releases it belongs to
 
 Its worth noting, the CLI gives no progress for the image part of these downloads, so a big one can look stuck when it isn't, the log will tell you what it's up to
 
@@ -153,7 +153,7 @@ The CLI only does one thing at a time, so a second download waits its turn
 
 Every binary is checked against Broadcom's published size and SHA-256 once it's downloaded
 
-If a file is cut short, it shows as **Incomplete**, delete it and download it again, you can also tick files you already have and click **Verify selected**
+If a file is cut short, it shows as **Incomplete**, delete it and download it again, you can also tick files you already have and click **Verify Selected**
 
 Files that aren't in Broadcom's catalogue, like old ISOs you've copied in yourself, are left alone, and the OCI artifacts and ESX depot aren't covered by this check
 
@@ -162,8 +162,8 @@ Files that aren't in Broadcom's catalogue, like old ISOs you've copied in yourse
 The CLI is slow, so the lists are saved after the first time, each table tells you when it was listed
 
 - **Refresh**, on the left, looks for new releases
-- **Refresh list**, above a table, updates just that one
-- **Full refresh now**, in Settings, does the lot
+- **Refresh List**, above a table, updates just that one
+- **Full Refresh Now**, in Settings, does the lot
 
 There's also a scheduled refresh, and you can choose which releases it covers, 5.x is left out by default as it's not going to change much
 

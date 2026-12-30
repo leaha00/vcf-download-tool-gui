@@ -24,7 +24,7 @@ const ARTIFACT_CATEGORIES = [
   { key: 'SUPERVISOR', label: 'vSphere Supervisor' },
   { key: 'VKS', label: 'vSphere Kubernetes Service (VKS)' },
   { key: 'SUPERVISOR_SERVICE', label: 'Supervisor Services' },
-  { key: 'VCF_CLI', label: 'VCF CLI & plugins' },
+  { key: 'VCF_CLI', label: 'VCF CLI & Plugins' },
   { key: 'VCF_SERVICE', label: 'VCF Services' },
   { key: 'DSM', label: 'Data Service Manager (DSM)' },
 ];

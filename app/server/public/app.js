@@ -45,6 +45,10 @@ function cmpVersion(a, b) {
   return 0;
 }
 
+function capitalise(s) {
+  return String(s).charAt(0).toUpperCase() + String(s).slice(1);
+}
+
 function anyJobRunning() {
   return state.jobs.some((j) => j.status === 'running');
 }
@@ -296,7 +300,7 @@ function applyCliCapabilities() {
   supp.innerHTML = '';
   if (state.artifactsSupported) {
     const group = document.createElement('optgroup');
-    group.label = 'OCI artifacts (CLI 9.1.1+)';
+    group.label = 'OCI Artifacts (CLI 9.1.1+)';
     for (const c of state.artifactComponents) addOption(group, `component=${c.key}`, c.label);
     for (const c of state.artifactCategories) addOption(group, `category=${c.key}`, c.label);
     supp.appendChild(group);
@@ -305,7 +309,7 @@ function applyCliCapabilities() {
   // command). One option: it has no per-item selection to expand.
   const esxGroup = document.createElement('optgroup');
   esxGroup.label = 'ESX';
-  addOption(esxGroup, 'esx', 'Vendor add-ons & images');
+  addOption(esxGroup, 'esx', 'Vendor Add-Ons & Images');
   supp.appendChild(esxGroup);
   const keep = prevSupp && [...supp.options].some((o) => o.value === prevSupp);
   supp.value = keep ? prevSupp : supp.options[0].value;
@@ -331,12 +335,12 @@ function updateBrowsePanels() {
   $('sku-label').classList.toggle('hidden', isEsx || isContent);
   $('type-label').classList.toggle('hidden', isEsx || isContent);
   $('supp-label').classList.toggle('hidden', !(isEsx || isContent));
-  $('th-type').textContent = isContent ? 'Listed for release' : 'Type';
+  $('th-type').textContent = isContent ? 'Listed For Release' : 'Type';
   $('table-panel').classList.toggle('hidden', isEsx);
   $('esx-panel').classList.toggle('hidden', !isEsx);
   $('current-version').textContent = isEsx
-    ? 'No release needed'
-    : isContent ? state.contentLabel : (state.selectedVersion || 'No version selected');
+    ? 'No Release Needed'
+    : isContent ? state.contentLabel : (state.selectedVersion || 'No Version Selected');
   updatePageTitle();
   if (isEsx) loadEsxConfig();
 }
@@ -354,7 +358,7 @@ async function loadStorage() {
     $('storage-bar-fill').style.width = `${data.usedPercent}%`;
     $('storage-bar-fill').classList.toggle('progress-bar-fill-warn', data.usedPercent >= 85);
     $('storage-bar-label').textContent = `${formatSize(data.usedBytes)} / ${formatSize(data.totalBytes)} (${data.usedPercent}%)`;
-    wrap.title = `Depot store: ${formatSize(data.freeBytes)} free`;
+    wrap.title = `Depot Store: ${formatSize(data.freeBytes)} Free`;
   } catch (err) {
     $('storage-bar-wrap').classList.add('hidden');
   }
@@ -388,17 +392,17 @@ async function loadSystemStats() {
 
   const cpu = stats.cpu;
   setStatBar('cpu', cpu ? cpu.percent : null, !cpu
-    ? 'unavailable'
+    ? 'Unavailable'
     : cpu.limitCores
-      ? `of ${cpu.limitCores} core${cpu.limitCores === 1 ? '' : 's'} limit`
-      : 'of host cores (no limit set)');
+      ? `Of ${cpu.limitCores} Core${cpu.limitCores === 1 ? '' : 's'} Limit`
+      : 'Of Host Cores (No Limit Set)');
 
   const mem = stats.memory;
   setStatBar('mem', mem ? mem.usedPercent : null, !mem
-    ? 'unavailable'
+    ? 'Unavailable'
     : mem.limitBytes
       ? `${formatSize(mem.usedBytes)} / ${formatSize(mem.limitBytes)}`
-      : `${formatSize(mem.usedBytes)} (no limit set)`);
+      : `${formatSize(mem.usedBytes)} (No Limit Set)`);
 
   // Two disk cards side by side - depot store and the data volume
   // (token/CLI/job history). Indexed by position; either can be missing.
@@ -407,7 +411,7 @@ async function loadSystemStats() {
     const disk = disks[i];
     $(`stat-disk${i}-label`).textContent = disk && disk.label ? disk.label : (i === 0 ? 'Depot' : 'Data');
     setStatBar(`disk${i}`, disk ? disk.usedPercent : null,
-      disk ? `${formatSize(disk.usedBytes)} / ${formatSize(disk.totalBytes)}` : 'unavailable');
+      disk ? `${formatSize(disk.usedBytes)} / ${formatSize(disk.totalBytes)}` : 'Unavailable');
   });
 }
 
@@ -416,7 +420,7 @@ async function refreshUploadCliStatus() {
   try {
     const status = await api('/cli/status');
     $('upload-cli-status').textContent = status.installed
-      ? `Installed — updated ${fmtDateTime(status.installedAt)}`
+      ? `Installed — Updated ${fmtDateTime(status.installedAt)}`
       : 'No CLI installed yet — upload the tar.gz you downloaded from the Broadcom portal.';
   } catch (err) {
     $('upload-cli-status').textContent = '';
@@ -448,7 +452,7 @@ $('upload-cli-submit-btn').addEventListener('click', () => {
     if (!e.lengthComputable) return;
     const percent = Math.round((e.loaded / e.total) * 100);
     progressFill.style.width = `${percent}%`;
-    progressLabel.textContent = percent < 100 ? `Uploading… ${percent}%` : 'Extracting and validating…';
+    progressLabel.textContent = percent < 100 ? `Uploading… ${percent}%` : 'Extracting And Validating…';
   });
   xhr.onload = () => {
     $('upload-cli-submit-btn').disabled = false;
@@ -534,7 +538,7 @@ $('color-reset-btn').addEventListener('click', () => {
 async function refreshTokenStatus() {
   const status = await api('/token');
   $('token-status').textContent = status.saved
-    ? `Saved (${status.preview}) — updated ${fmtDateTime(status.savedAt)}`
+    ? `Saved (${status.preview}) — Updated ${fmtDateTime(status.savedAt)}`
     : 'No activation code saved yet.';
 }
 
@@ -562,10 +566,10 @@ async function refreshScheduleStatus() {
   updateScheduleDaysVisibility();
 
   $('schedule-server-time').textContent = data.serverTime
-    ? `${fmtDateTime(data.serverTime)}, ${data.serverTimeZone || 'unknown timezone'}`
+    ? `${fmtDateTime(data.serverTime)}, ${data.serverTimeZone || 'Unknown Timezone'}`
     : '–';
   $('schedule-status').textContent = data.lastRunAt
-    ? `Last scheduled scan: ${fmtDateTime(data.lastRunAt)}`
+    ? `Last Scheduled Scan: ${fmtDateTime(data.lastRunAt)}`
     : 'No scheduled scan has run yet.';
 }
 
@@ -628,16 +632,16 @@ function renderCacheStatus(st) {
   const bar = $('cache-progress');
   const btn = $('cache-refresh-btn');
   if (st.running) {
-    const what = st.phase === 'releases' ? 'Scanning releases…' : `Caching lists… ${st.done} of ${st.total}`;
+    const what = st.phase === 'releases' ? 'Scanning Releases…' : `Caching Lists… ${st.done} Of ${st.total}`;
     bar.textContent = `${what}${st.current ? ` (${st.current})` : ''}`;
     bar.classList.remove('hidden');
     btn.disabled = true;
-    $('cache-status').textContent = `${st.mode === 'full' ? 'Full refresh' : 'Filling missing lists'} running: ${what}`;
+    $('cache-status').textContent = `${st.mode === 'full' ? 'Full Refresh' : 'Filling Missing Lists'} Running: ${what}`;
   } else {
     bar.classList.add('hidden');
     btn.disabled = false;
     $('cache-status').textContent = st.finishedAt
-      ? `Last cache run finished ${fmtDateTime(st.finishedAt)}${st.failed ? ` - ${st.failed} list(s) failed and kept their old data` : ''}${st.error ? ` - ${st.error}` : ''}.`
+      ? `Last Cache Run Finished ${fmtDateTime(st.finishedAt)}${st.failed ? ` - ${st.failed} List(s) Failed And Kept Their Old Data` : ''}${st.error ? ` - ${st.error}` : ''}`
       : '';
   }
 }
@@ -732,7 +736,7 @@ $('depot-id-generate-btn').addEventListener('click', async () => {
     toast('New software depot ID generated — register it on the Broadcom portal.');
     await refreshDepotIdStatus();
     if (result.registerUrl) {
-      $('depot-id-status').innerHTML += `<br/><a href="${result.registerUrl}" target="_blank" rel="noopener">Register this ID on the Broadcom portal</a>`;
+      $('depot-id-status').innerHTML += `<br/><a href="${result.registerUrl}" target="_blank" rel="noopener">Register This ID On The Broadcom Portal</a>`;
     }
   } catch (err) {
     toast(err.message, true);
@@ -742,12 +746,12 @@ $('depot-id-generate-btn').addEventListener('click', async () => {
 // ---------- Releases ----------
 async function loadReleases(forceRefresh = false) {
   const list = $('releases-list');
-  list.innerHTML = '<div class="hint">Scanning depot for releases…</div>';
+  list.innerHTML = '<div class="hint">Scanning Depot For Releases…</div>';
   try {
     const data = await api(`/releases${forceRefresh ? '?refresh=true' : ''}`);
     state.releases = data.releases;
     renderReleases();
-    $('releases-meta').textContent = `Last scanned ${formatWhen(data.fetchedAt)}`;
+    $('releases-meta').textContent = `Last Scanned ${formatWhen(data.fetchedAt)}`;
   } catch (err) {
     list.innerHTML = `<div class="hint">Could not load releases: ${escapeHtml(err.message)}</div>`;
   }
@@ -914,7 +918,7 @@ function formatWhen(ts) {
   if (!ts) return '';
   const d = new Date(ts);
   const time = fmtTime(ts);
-  if (d.toDateString() === new Date().toDateString()) return `today ${time}`;
+  if (d.toDateString() === new Date().toDateString()) return `Today ${time}`;
   return `${d.toLocaleDateString([], { day: 'numeric', month: 'short' })}, ${time}`;
 }
 
@@ -1008,7 +1012,7 @@ function renderBinaries() {
       const n = visible.filter((x) => x.component_full_name === lastName).length;
       const g = document.createElement('tr');
       g.className = 'grp-row';
-      g.innerHTML = `<td colspan="7">${escapeHtml(lastName)}<span class="meta">${n} version${n === 1 ? '' : 's'}</span></td>`;
+      g.innerHTML = `<td colspan="7">${escapeHtml(lastName)}<span class="meta">${n} Version${n === 1 ? '' : 's'}</span></td>`;
       tbody.appendChild(g);
     }
     const tr = document.createElement('tr');
@@ -1158,11 +1162,11 @@ function updateSelectionUi() {
     (b) => b.downloaded || b.incomplete || (state.browseMode === 'content' && b.partial)
   ).length;
 
-  $('selection-summary').textContent = count > 0 ? `${count} selected — ${formatSize(totalBytes)}` : '';
+  $('selection-summary').textContent = count > 0 ? `${count} Selected — ${formatSize(totalBytes)}` : '';
   $('download-btn').disabled = count === 0;
   $('delete-btn').disabled = downloadedCount === 0;
   $('verify-btn').disabled = state.browseMode === 'content' || downloadedCount === 0;
-  $('delete-btn').textContent = downloadedCount > 0 ? `Delete selected (${downloadedCount})` : 'Delete selected';
+  $('delete-btn').textContent = downloadedCount > 0 ? `Delete Selected (${downloadedCount})` : 'Delete Selected';
 
   const visibleSelected = state.visibleBinaries.filter((b) => state.selectedIds.has(b.id)).length;
   $('select-all').checked = state.visibleBinaries.length > 0 && visibleSelected === state.visibleBinaries.length;
@@ -1263,7 +1267,8 @@ function jobTotals(job) {
 // Older jobs (pre-1.5.2.1) have no label: fall back to the first item's
 // VCF version (a.b.c.d from a.b.c.d.build).
 function jobTitle(job) {
-  if (job.label) return job.label;
+  // History saved before 1.6.1 holds the old capitalisation of this one.
+  if (job.label) return job.label.replace('VCF CLI & plugins', 'VCF CLI & Plugins');
   if (job.mode === 'verify') return 'Verify';
   const v = (job.binaries || []).map((b) => b.version).find(Boolean);
   return v ? String(v).split('.').slice(0, 4).join('.') : 'Download';
@@ -1307,7 +1312,7 @@ function formatDuration(ms) {
 }
 
 function formatClock(ts) {
-  return formatWhen(ts).replace(/^today /, '');
+  return formatWhen(ts).replace(/^Today /, '');
 }
 
 function formatRate(bps) {
@@ -1345,24 +1350,24 @@ function jobTiming(job) {
       const parts = [];
       if (liveRate(b)) {
         parts.push(formatRate(liveRate(b)));
-        if (left) parts.push(`${formatDuration((left / liveRate(b)) * 1000)} left`);
-        if (b.startedAt) parts.push(`${formatDuration(now - b.startedAt)} so far`);
+        if (left) parts.push(`${formatDuration((left / liveRate(b)) * 1000)} Left`);
+        if (b.startedAt) parts.push(`${formatDuration(now - b.startedAt)} So Far`);
       } else if (b.lastAt) {
         // The CLI only reports completion for the whole batch, so an item
         // it has moved past sits here until the job ends - say so plainly
         // rather than counting up a misleading "so far".
-        parts.push(`no progress for ${formatDuration(now - b.lastAt)}`);
+        parts.push(`No Progress For ${formatDuration(now - b.lastAt)}`);
       } else {
-        parts.push('starting…');
+        parts.push('Starting…');
       }
       perItem.set(b.id, parts.join(' · '));
     } else if (left && rate) {
       const startsIn = (queued / rate) * 1000;
-      perItem.set(b.id, `~${formatDuration((left / rate) * 1000)} · from ≈ ${formatClock(now + startsIn)}`);
+      perItem.set(b.id, `~${formatDuration((left / rate) * 1000)} · From ≈ ${formatClock(now + startsIn)}`);
     } else if (b.status === 'done' && b.startedAt && b.lastAt > b.startedAt) {
       const took = b.lastAt - b.startedAt;
       const size = parseSize(b.size);
-      perItem.set(b.id, `in ${formatDuration(took)}${size ? ` · avg ${formatRate(size / (took / 1000))}` : ''}`);
+      perItem.set(b.id, `In ${formatDuration(took)}${size ? ` · Avg ${formatRate(size / (took / 1000))}` : ''}`);
     }
     queued += left;
   }
@@ -1379,7 +1384,7 @@ function jobTiming(job) {
 const ITEM_ORDER = { downloading: 0, pending: 1, failed: 2, cancelled: 2, done: 3 };
 const DOWNLOAD_FILTERS = [
   ['all', 'All', () => true],
-  ['active', 'In progress / pending', (b) => b.status === 'downloading' || b.status === 'pending' || !b.status],
+  ['active', 'In Progress / Pending', (b) => b.status === 'downloading' || b.status === 'pending' || !b.status],
   ['done', 'Done', (b) => b.status === 'done'],
   ['failed', 'Failed', (b) => b.status === 'failed' || b.status === 'cancelled'],
 ];
@@ -1414,19 +1419,19 @@ function runningJobHtml(job) {
         <div class="job-card-title">
           <span class="job-status-badge job-status-running">Running</span>
           <span class="job-card-label">${escapeHtml(jobTitle(job))}</span>
-          <span class="meta">${escapeHtml(formatRange(job))} · ${items.length} item${items.length === 1 ? '' : 's'}</span>
+          <span class="meta">${escapeHtml(formatRange(job))} · ${items.length} Item${items.length === 1 ? '' : 's'}</span>
         </div>
-        <button type="button" class="btn btn-ghost btn-small job-log-btn">View log</button>
+        <button type="button" class="btn btn-ghost btn-small job-log-btn">View Log</button>
       </div>
       <div class="job-overall">
         <div class="progress-bar job-overall-bar"><div class="progress-bar-fill" style="width:${total > 0 ? ((done / total) * 100).toFixed(1) : 0}%"></div></div>
         <div class="job-overall-stats">
-          <span><b>${pct}%</b> overall</span>
-          ${total > 0 ? `<span><b>${formatSize(done)}</b> of ${formatSize(total)}</span>` : ''}
-          <span><b>${doneCount}</b> of ${items.length} done</span>
+          <span><b>${pct}%</b> Overall</span>
+          ${total > 0 ? `<span><b>${formatSize(done)}</b> Of ${formatSize(total)}</span>` : ''}
+          <span><b>${doneCount}</b> Of ${items.length} Done</span>
           ${timing.rate ? `<span><b>${formatRate(timing.rate)}</b></span>` : ''}
           <span>Elapsed <b>${formatDuration(timing.elapsed)}</b></span>
-          <span>ETA <b>${timing.etaMs != null ? `${formatDuration(timing.etaMs)}` : '—'}</b>${timing.etaMs != null ? ` · done ≈ ${escapeHtml(formatClock(serverNow() + timing.etaMs))}` : timing.rate ? '' : ' (measuring…)'}</span>
+          <span>ETA <b>${timing.etaMs != null ? `${formatDuration(timing.etaMs)}` : '—'}</b>${timing.etaMs != null ? ` · Done ≈ ${escapeHtml(formatClock(serverNow() + timing.etaMs))}` : timing.rate ? '' : ' (Measuring…)'}</span>
           ${now ? `<span>Now: <b>${escapeHtml(now.fullName || now.component || '')}</b></span>` : ''}
         </div>
       </div>
@@ -1442,19 +1447,19 @@ function finishedJobHtml(job) {
   const { total } = jobTotals(job);
   const timing = jobTiming(job);
   const took = job.finishedAt ? job.finishedAt - job.startedAt : 0;
-  const avg = job.mode !== 'verify' && total && took ? ` · avg ${formatRate(total / (took / 1000))}` : '';
+  const avg = job.mode !== 'verify' && total && took ? ` · Avg ${formatRate(total / (took / 1000))}` : '';
   const open = state.openJobIds.has(job.id);
   const badge = job.status === 'complete' ? 'complete' : 'error';
   return `
     <details class="job-card job-card-finished" data-job-id="${escapeHtml(job.id)}"${open ? ' open' : ''}>
       <summary>
-        <span class="job-status-badge job-status-${badge}">${escapeHtml(job.status)}</span>
-        <span class="job-summary-text"><b>${escapeHtml(jobTitle(job))}</b> · ${items.length} item${items.length === 1 ? '' : 's'}${failed ? `, ${failed} failed` : ''} · ${escapeHtml(formatRange(job))}${took ? ` · took ${formatDuration(took)}${avg}` : ''}</span>
+        <span class="job-status-badge job-status-${badge}">${escapeHtml(capitalise(job.status))}</span>
+        <span class="job-summary-text"><b>${escapeHtml(jobTitle(job))}</b> · ${items.length} Item${items.length === 1 ? '' : 's'}${failed ? `, ${failed} Failed` : ''} · ${escapeHtml(formatRange(job))}${took ? ` · Took ${formatDuration(took)}${avg}` : ''}</span>
         <span class="job-summary-size">${job.mode === 'verify' || !total ? '' : formatSize(total)}</span>
         <span class="job-chevron" aria-hidden="true">›</span>
       </summary>
       <div class="job-items">${items.map((b) => jobItemHtml(b, timing.perItem.get(b.id) || '')).join('')}</div>
-      <div class="job-card-foot"><button type="button" class="btn btn-ghost btn-small job-log-btn">View log</button></div>
+      <div class="job-card-foot"><button type="button" class="btn btn-ghost btn-small job-log-btn">View Log</button></div>
     </details>`;
 }
 
@@ -1463,11 +1468,11 @@ function renderDownloadsList() {
   const running = state.jobs.filter((j) => j.status === 'running');
   const finished = state.jobs.filter((j) => j.status !== 'running');
   $('downloads-summary').textContent = state.jobs.length
-    ? `${running.length} running · ${finished.length} finished`
+    ? `${running.length} Running · ${finished.length} Finished`
     : '';
 
   if (state.jobs.length === 0) {
-    list.innerHTML = '<div class="hint">No downloads yet. Pick a release, tick what you need and press Download selected.</div>';
+    list.innerHTML = '<div class="hint">No downloads yet. Pick a release, tick what you need and press Download Selected.</div>';
     return;
   }
 
@@ -1617,8 +1622,8 @@ $('delete-btn').addEventListener('click', async () => {
   );
   if (toDelete.length === 0) return;
 
-  const noun = artifacts ? 'artifact' : 'binary';
-  const count = `${toDelete.length} ${noun}${toDelete.length === 1 ? '' : 's'}`;
+  const noun = artifacts ? 'Artifact' : 'Binary';
+  const count = `${toDelete.length} ${toDelete.length === 1 ? noun : artifacts ? 'Artifacts' : 'Binaries'}`;
   const confirmed = await confirmDialog({
     title: `Delete ${count}?`,
     message: "This removes the files from the depot store on disk and can't be undone.",
@@ -1710,7 +1715,7 @@ $('esx-download-btn').addEventListener('click', async () => {
     // routinely takes 10-30s - without an interim label the button just
     // sits greyed out that whole time with nothing else on screen, which
     // reads as stuck even though it's working.
-    btn.textContent = 'Syncing ESXi platform selection…';
+    btn.textContent = 'Syncing ESXi Platform Selection…';
     const synced = await api('/esx/host-versions', { method: 'POST', body: JSON.stringify({ enabled }) });
     esxHostVersions = synced.hostPlatforms || esxHostVersions;
     renderEsxHostVersions();
@@ -1725,11 +1730,11 @@ $('esx-download-btn').addEventListener('click', async () => {
       },
     ];
 
-    btn.textContent = 'Starting download…';
+    btn.textContent = 'Starting Download…';
     openDownloadLog(null);
     const { jobId } = await api('/download', {
       method: 'POST',
-      body: JSON.stringify({ mode: 'esx', ids: ['esx-depot'], binaries, label: 'ESX depot' }),
+      body: JSON.stringify({ mode: 'esx', ids: ['esx-depot'], binaries, label: 'ESX Depot' }),
     });
     streamDownload(jobId);
     refreshJobs();
@@ -1786,7 +1791,7 @@ async function loadCliLogs() {
       const viewable = !entry.isDir && entry.kind !== 'other';
       row.innerHTML = `
         <div class="download-job-header">
-          <span class="job-status-badge job-status-${entry.kind === 'text' ? 'running' : 'complete'}">${entry.kind === 'text' ? 'current' : entry.kind === 'archive' ? 'archived' : 'other'}</span>
+          <span class="job-status-badge job-status-${entry.kind === 'text' ? 'running' : 'complete'}">${entry.kind === 'text' ? 'Current' : entry.kind === 'archive' ? 'Archived' : 'Other'}</span>
           <span class="meta">${escapeHtml(fmtDateTime(entry.mtimeMs))} — ${formatSize(entry.size)}</span>
         </div>
         <div class="download-job-binaries">${escapeHtml(entry.name)}</div>

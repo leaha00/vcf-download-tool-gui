@@ -123,7 +123,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: app
-          image: ghcr.io/leaha00/vcf-download-tool-gui:1.6.0
+          image: ghcr.io/leaha00/vcf-download-tool-gui:1.6.1
           imagePullPolicy: IfNotPresent
           envFrom:
             - configMapRef:
