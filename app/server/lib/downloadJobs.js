@@ -34,7 +34,7 @@ function startDownload(ids, binaries, opts = {}) {
   const mode =
     opts.mode === 'artifacts' ? 'artifacts' : opts.mode === 'esx' ? 'esx' : opts.mode === 'verify' ? 'verify' : 'binaries';
 
-  const job = jobStore.createJob(binaries);
+  const job = jobStore.createJob(binaries, { mode, label: opts.label });
   const jobId = job.id;
 
   const emitter = new EventEmitter();
@@ -150,7 +150,7 @@ function runBinariesDownload(jobId, ids, binaries, emit) {
     }
 
     const percent = Math.min(99, Math.round((downloaded / totalBytes) * 100));
-    jobStore.updateBinaryStatus(jobId, binaryId, { status: 'downloading', percent });
+    jobStore.updateBinaryStatus(jobId, binaryId, { status: 'downloading', percent, bytes: downloaded });
   };
 
   emit(`Starting download of ${ids.length} binaries to ${DEPOT_DIR} ...`);
@@ -178,11 +178,13 @@ function runBinariesDownload(jobId, ids, binaries, emit) {
 // lock (streamCli), so a list/other download queues behind the whole batch.
 async function runArtifactsDownload(jobId, binaries, opts, emit) {
   const sku = opts.sku || 'VCF';
-  const vcfVersion = opts.vcfVersion;
-  const filter = opts.filter || {};
-  if (!vcfVersion) throw new Error('vcfVersion is required for artifact downloads');
-  if (!filter.category && !filter.component) {
-    throw new Error('an artifact category or component is required');
+  // Job-level release/filter, or per row (Supplemental Downloads rows carry
+  // `queryVersion` + `filter`: one selection can span releases and categories).
+  const jobFilter = opts.filter || {};
+  for (const b of binaries) {
+    const f = b.filter || jobFilter;
+    if (!(b.queryVersion || opts.vcfVersion)) throw new Error('vcfVersion is required for artifact downloads');
+    if (!f.category && !f.component) throw new Error('an artifact category or component is required');
   }
 
   emit(
@@ -195,12 +197,13 @@ async function runArtifactsDownload(jobId, binaries, opts, emit) {
     const label = b.component_full_name || b.fullName || b.component || 'artifact';
     emit(`\n--- ${label} ${b.version} ---`);
 
+    const filter = b.filter || jobFilter;
     const args = [
       'artifacts',
       'download',
       `--depot-download-activation-code-file=${TOKEN_FILE}`,
       `--sku=${sku}`,
-      `--vcf-version=${vcfVersion}`,
+      `--vcf-version=${b.queryVersion || opts.vcfVersion}`,
       `--depot-store=${DEPOT_DIR}`,
       `--component-version=${b.version}`,
     ];
@@ -208,13 +211,16 @@ async function runArtifactsDownload(jobId, binaries, opts, emit) {
     if (filter.component) args.push(`--component=${filter.component}`);
 
     const total = parseSize(b.size);
+    const fileBytes = new Map(); // filename -> cumulative bytes (progress is per file)
     const onLine = (line) => {
       emit(line);
       const m = PROGRESS_RE.exec(line);
       if (!m || !total) return;
-      const mb = parseFloat(m[2]);
-      const percent = Math.min(99, Math.round(((mb * 1_000_000) / total) * 100));
-      jobStore.updateBinaryStatus(jobId, b.id, { status: 'downloading', percent });
+      const [, filename, mb] = m;
+      fileBytes.set(filename, parseFloat(mb) * 1_000_000);
+      const bytes = [...fileBytes.values()].reduce((a, n) => a + n, 0);
+      const percent = Math.min(99, Math.round((bytes / total) * 100));
+      jobStore.updateBinaryStatus(jobId, b.id, { status: 'downloading', percent, bytes });
     };
 
     let code;

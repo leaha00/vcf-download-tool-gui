@@ -11,17 +11,27 @@ const state = {
   liveStatusByBinaryId: {},
   binariesLoading: false,
   binariesError: null,
+  // { fetchedAt, cached } for the listing on screen (server-side cache, see
+  // lib/listingCache.js); listingRefreshing = a manual Refresh is in flight
+  // while the current rows stay on screen.
+  listingMeta: null,
+  listingRefreshing: false,
+  // Downloads page: item filter for running jobs, and which finished jobs
+  // the user has expanded (kept across the 3s re-render).
+  downloadsFilter: 'all',
+  openJobIds: new Set(),
   loadSeq: 0,
-  // CLI >= 9.1.1 capability + Type-dropdown mode. browseMode is 'binaries'
-  // (the classic `binaries list`) or 'artifacts' (`artifacts list`, CLI
-  // 9.1.1+ only); artifactFilter is { category } or { component } for the
-  // latter.
+  // CLI >= 9.1.1 capability (OCI artifacts). Supplemental Downloads offers
+  // artifactComponents + artifactCategories as its Content dropdown.
   cliVersion: null,
   artifactsSupported: false,
   artifactCategories: [],
   artifactComponents: [],
+  // 'binaries' (a release's installers/patches), 'content' (Supplemental
+  // Downloads: one OCI artifact category across releases), 'esx'.
   browseMode: 'binaries',
-  artifactFilter: null,
+  contentKey: null, // 'category=X' | 'component=X'
+  contentLabel: '',
 };
 
 // Numeric-segment version compare, mirrors the server's cliVersion.js.
@@ -75,6 +85,12 @@ function enhanceSelect(select) {
   wrap.appendChild(select);
   wrap.appendChild(trigger);
   wrap.appendChild(panel);
+
+  // The <select> sits inside a <label>, so a click on any non-interactive
+  // element in the panel (an option <div>) is forwarded by the browser to the
+  // label's control - the hidden native <select> - and opens its native
+  // popup on top of ours (unthemed, never closes). Cancel that default.
+  panel.addEventListener('click', (e) => e.preventDefault());
 
   const optionEls = () => [...select.querySelectorAll('option')];
 
@@ -170,11 +186,24 @@ document.addEventListener('keydown', (e) => {
 // only one is ever visible at a time. Leaving Settings stops its stats poll.
 const VIEWS = { browse: 'browse-view', downloads: 'downloads-view', settings: 'settings-view', logs: 'logs-view' };
 
+// Page location in the top bar (Releases / Supplemental Downloads / Downloads / Settings / Logs). The dropdowns in the bar
+// belong to the browse view only, so they hide on the other views.
+function updatePageTitle() {
+  const view = state.view || 'browse';
+  $('page-title').textContent = view === 'browse'
+    ? (isSupplemental() ? 'Supplemental Downloads' : 'Releases')
+    : { downloads: 'Downloads', settings: 'Settings', logs: 'Logs' }[view];
+  $('topbar-slot').classList.toggle('hidden', view !== 'browse');
+}
+
 function switchView(view) {
+  state.view = view;
+  updatePageTitle();
   Object.entries(VIEWS).forEach(([key, id]) => $(id).classList.toggle('hidden', key !== view));
   $('downloads-nav-btn').classList.toggle('active', view === 'downloads');
   $('settings-nav-btn').classList.toggle('active', view === 'settings');
   $('logs-nav-btn').classList.toggle('active', view === 'logs');
+  $('supp-nav-btn').classList.toggle('active', view === 'browse' && isSupplemental());
   if (view !== 'settings') stopSettingsPolling();
 }
 
@@ -230,11 +259,13 @@ async function loadCliVersion() {
   applyCliCapabilities();
 }
 
-// Rebuilds the Type dropdown from the installed CLI's capabilities.
-//   CLI < 9.1.1:  Install + Upgrade (default) / Install / Upgrade  (unchanged)
-//   CLI >= 9.1.1: Install (default) / Patch, then an "OCI artifacts" optgroup
-//                 with VKR + the six --category buckets. "Both" is dropped.
-// Preserves the current selection where it still exists.
+// Rebuilds the Type dropdown and the Supplemental Downloads Content dropdown
+// from the installed CLI's capabilities.
+//   Type, CLI < 9.1.1:  Install + Upgrade (default) / Install / Upgrade
+//   Type, CLI >= 9.1.1: Install (default) / Patch  ("Both" is dropped)
+//   Content: "OCI artifacts" optgroup (CLI 9.1.1+ only: VKR + the --category
+//            buckets) and an "ESX" optgroup (always).
+// Preserves the current selections where they still exist.
 function applyCliCapabilities() {
   const select = $('type-select');
   const previous = select.value;
@@ -249,76 +280,64 @@ function applyCliCapabilities() {
   };
 
   if (!state.artifactsSupported) {
-    addOption(select, 'BOTH', 'Install + Upgrade', { mode: 'binaries' });
-    addOption(select, 'INSTALL', 'Install', { mode: 'binaries' });
-    addOption(select, 'UPGRADE', 'Upgrade', { mode: 'binaries' });
+    addOption(select, 'BOTH', 'Install + Upgrade');
+    addOption(select, 'INSTALL', 'Install');
+    addOption(select, 'UPGRADE', 'Upgrade');
   } else {
-    addOption(select, 'INSTALL', 'Install', { mode: 'binaries' });
-    addOption(select, 'UPGRADE', 'Patch', { mode: 'binaries' });
-
-    const group = document.createElement('optgroup');
-    group.label = 'OCI artifacts (CLI 9.1.1+)';
-    for (const c of state.artifactComponents) {
-      addOption(group, `ARTIFACT_COMPONENT_${c.key}`, c.label, { mode: 'artifacts', component: c.key });
-    }
-    for (const c of state.artifactCategories) {
-      addOption(group, `ARTIFACT_CATEGORY_${c.key}`, c.label, { mode: 'artifacts', category: c.key });
-    }
-    select.appendChild(group);
+    addOption(select, 'INSTALL', 'Install');
+    addOption(select, 'UPGRADE', 'Patch');
   }
-
-  // ESX depot download - not version-gated (esx has been in the CLI since
-  // well before 9.1.1's artifacts command), so this group is always offered
-  // regardless of artifactsSupported. Only one option: esx download has no
-  // per-item/category selection to expand into separate options the way
-  // artifacts does.
-  const esxGroup = document.createElement('optgroup');
-  esxGroup.label = 'ESX';
-  addOption(esxGroup, 'ESX_DEPOT', 'Vendor add-ons & images', { mode: 'esx' });
-  select.appendChild(esxGroup);
-
   const stillThere = previous && [...select.options].some((o) => o.value === previous);
   select.value = stillThere ? previous : (state.artifactsSupported ? 'INSTALL' : 'BOTH');
   if (select._cs) select._cs.sync();
-  syncBrowseModeFromType();
-  updateBrowsePanels();
+
+  const supp = $('supp-select');
+  const prevSupp = supp.value;
+  supp.innerHTML = '';
+  if (state.artifactsSupported) {
+    const group = document.createElement('optgroup');
+    group.label = 'OCI artifacts (CLI 9.1.1+)';
+    for (const c of state.artifactComponents) addOption(group, `component=${c.key}`, c.label);
+    for (const c of state.artifactCategories) addOption(group, `category=${c.key}`, c.label);
+    supp.appendChild(group);
+  }
+  // ESX depot download - not version-gated (esx predates 9.1.1's artifacts
+  // command). One option: it has no per-item selection to expand.
+  const esxGroup = document.createElement('optgroup');
+  esxGroup.label = 'ESX';
+  addOption(esxGroup, 'esx', 'Vendor add-ons & images');
+  supp.appendChild(esxGroup);
+  const keep = prevSupp && [...supp.options].some((o) => o.value === prevSupp);
+  supp.value = keep ? prevSupp : supp.options[0].value;
+  if (supp._cs) supp._cs.sync();
 
   // If the effective Type changed (e.g. CLI version resolved after the user
   // had already picked a release and the default moved from Both to
   // Install), re-list against the new filter.
-  if (previous && select.value !== previous && state.browseMode !== 'esx' && state.selectedVersion) {
+  if (previous && select.value !== previous && state.browseMode === 'binaries' && state.selectedVersion) {
     loadBinaries();
   }
 }
 
-// Reads mode/category/component off the selected Type <option> into state.
-function syncBrowseModeFromType() {
-  const opt = $('type-select').selectedOptions[0];
-  const mode = opt && opt.dataset.mode;
-  if (mode === 'artifacts') {
-    state.browseMode = 'artifacts';
-    state.artifactFilter = opt.dataset.category
-      ? { category: opt.dataset.category }
-      : { component: opt.dataset.component };
-  } else if (mode === 'esx') {
-    state.browseMode = 'esx';
-    state.artifactFilter = null;
-  } else {
-    state.browseMode = 'binaries';
-    state.artifactFilter = null;
-  }
-}
+const isSupplemental = () => state.browseMode === 'content' || state.browseMode === 'esx';
 
 // Swaps the binaries/artifacts table for the ESX depot panel (and back)
 // depending on browseMode - esx download has no release/version concept at
 // all, so it doesn't belong in the same table as everything else.
 function updateBrowsePanels() {
   const isEsx = state.browseMode === 'esx';
+  const isContent = state.browseMode === 'content';
+  // Supplemental Downloads swaps SKU + Type for Content (+ Compatible With).
+  $('sku-label').classList.toggle('hidden', isEsx || isContent);
+  $('type-label').classList.toggle('hidden', isEsx || isContent);
+  $('supp-label').classList.toggle('hidden', !(isEsx || isContent));
+  $('th-type').textContent = isContent ? 'Listed for release' : 'Type';
   $('table-panel').classList.toggle('hidden', isEsx);
   $('esx-panel').classList.toggle('hidden', !isEsx);
   $('current-version').textContent = isEsx
     ? 'No release needed'
-    : (state.selectedVersion || 'No version selected');
+    : isContent ? state.contentLabel : (state.selectedVersion || 'No version selected');
+  updatePageTitle();
   if (isEsx) loadEsxConfig();
 }
 
@@ -397,7 +416,7 @@ async function refreshUploadCliStatus() {
   try {
     const status = await api('/cli/status');
     $('upload-cli-status').textContent = status.installed
-      ? `Installed — updated ${new Date(status.installedAt).toLocaleString()}`
+      ? `Installed — updated ${fmtDateTime(status.installedAt)}`
       : 'No CLI installed yet — upload the tar.gz you downloaded from the Broadcom portal.';
   } catch (err) {
     $('upload-cli-status').textContent = '';
@@ -515,7 +534,7 @@ $('color-reset-btn').addEventListener('click', () => {
 async function refreshTokenStatus() {
   const status = await api('/token');
   $('token-status').textContent = status.saved
-    ? `Saved (${status.preview}) — updated ${new Date(status.savedAt).toLocaleString()}`
+    ? `Saved (${status.preview}) — updated ${fmtDateTime(status.savedAt)}`
     : 'No activation code saved yet.';
 }
 
@@ -543,10 +562,10 @@ async function refreshScheduleStatus() {
   updateScheduleDaysVisibility();
 
   $('schedule-server-time').textContent = data.serverTime
-    ? `${new Date(data.serverTime).toLocaleString()}, ${data.serverTimeZone || 'unknown timezone'}`
+    ? `${fmtDateTime(data.serverTime)}, ${data.serverTimeZone || 'unknown timezone'}`
     : '–';
   $('schedule-status').textContent = data.lastRunAt
-    ? `Last scheduled scan: ${new Date(data.lastRunAt).toLocaleString()}`
+    ? `Last scheduled scan: ${fmtDateTime(data.lastRunAt)}`
     : 'No scheduled scan has run yet.';
 }
 
@@ -567,6 +586,83 @@ $('schedule-save-btn').addEventListener('click', async () => {
   }
 });
 
+// ---------- Which releases the cache fill covers ----------
+async function renderCacheReleases() {
+  const wrap = $('cache-releases');
+  const buckets = (state.releases || []).flatMap((f) => f.groups.map((g) => ({ family: f.label, bucket: g.bucket, label: g.label })));
+  if (buckets.length === 0) { wrap.textContent = 'Releases not loaded yet.'; return; }
+  let settings;
+  try {
+    settings = await api(`/cache/settings?known=${encodeURIComponent(buckets.map((b) => b.bucket).join(','))}`);
+  } catch (err) { wrap.textContent = err.message; return; }
+  const off = new Set(settings.disabled);
+  wrap.innerHTML = '';
+  const byFamily = new Map();
+  for (const b of buckets) byFamily.set(b.family, [...(byFamily.get(b.family) || []), b]);
+  for (const [family, list] of byFamily) {
+    const row = document.createElement('div');
+    row.className = 'cache-family';
+    row.innerHTML = `<span class="cache-family-label">${escapeHtml(family)}</span>`;
+    for (const b of list) {
+      const label = document.createElement('label');
+      label.className = 'checkbox-row';
+      label.innerHTML = `<input type="checkbox" class="cache-release-input" value="${escapeHtml(b.bucket)}" ${off.has(b.bucket) ? '' : 'checked'} /> ${escapeHtml(b.bucket)}`;
+      row.appendChild(label);
+    }
+    wrap.appendChild(row);
+  }
+}
+$('cache-releases-save-btn').addEventListener('click', async () => {
+  const disabled = [...document.querySelectorAll('.cache-release-input:not(:checked)')].map((cb) => cb.value);
+  try {
+    await api('/cache/settings', { method: 'POST', body: JSON.stringify({ disabled }) });
+    toast('Saved. Applies to the next cache fill.');
+  } catch (err) {
+    toast(err.message, true);
+  }
+});
+
+// ---------- Cache fill (boot / Refresh / schedule / Full refresh now) ----------
+let cacheTimer = null;
+function renderCacheStatus(st) {
+  const bar = $('cache-progress');
+  const btn = $('cache-refresh-btn');
+  if (st.running) {
+    const what = st.phase === 'releases' ? 'Scanning releases…' : `Caching lists… ${st.done} of ${st.total}`;
+    bar.textContent = `${what}${st.current ? ` (${st.current})` : ''}`;
+    bar.classList.remove('hidden');
+    btn.disabled = true;
+    $('cache-status').textContent = `${st.mode === 'full' ? 'Full refresh' : 'Filling missing lists'} running: ${what}`;
+  } else {
+    bar.classList.add('hidden');
+    btn.disabled = false;
+    $('cache-status').textContent = st.finishedAt
+      ? `Last cache run finished ${fmtDateTime(st.finishedAt)}${st.failed ? ` - ${st.failed} list(s) failed and kept their old data` : ''}${st.error ? ` - ${st.error}` : ''}.`
+      : '';
+  }
+}
+async function pollCacheStatus() {
+  try {
+    const st = await api('/cache/status');
+    renderCacheStatus(st);
+    clearTimeout(cacheTimer);
+    cacheTimer = setTimeout(pollCacheStatus, st.running ? 3000 : 20000);
+  } catch (err) {
+    clearTimeout(cacheTimer);
+    cacheTimer = setTimeout(pollCacheStatus, 20000);
+  }
+}
+$('cache-refresh-btn').addEventListener('click', async () => {
+  try {
+    await api('/cache/refresh', { method: 'POST' });
+    toast('Full refresh started.');
+  } catch (err) {
+    toast(err.message, true);
+  }
+  pollCacheStatus();
+});
+pollCacheStatus();
+
 // Only refreshes the Resource Usage cards - never touches Colors/Token/
 // Depot ID fields, so it's safe to keep running while the user is mid-edit
 // on anything else in this view. Polling only runs while the view is
@@ -584,6 +680,7 @@ $('settings-nav-btn').addEventListener('click', () => {
   refreshTokenStatus().catch((err) => toast(err.message, true));
   refreshDepotIdStatus().catch((err) => toast(err.message, true));
   refreshScheduleStatus().catch((err) => toast(err.message, true));
+  renderCacheReleases();
   initColorInputs();
   loadSystemStats();
   clearInterval(systemStatsInterval);
@@ -650,7 +747,7 @@ async function loadReleases(forceRefresh = false) {
     const data = await api(`/releases${forceRefresh ? '?refresh=true' : ''}`);
     state.releases = data.releases;
     renderReleases();
-    $('releases-meta').textContent = `Last scanned ${new Date(data.fetchedAt).toLocaleTimeString()}${data.cached ? ' (cached)' : ''}`;
+    $('releases-meta').textContent = `Last scanned ${formatWhen(data.fetchedAt)}`;
   } catch (err) {
     list.innerHTML = `<div class="hint">Could not load releases: ${escapeHtml(err.message)}</div>`;
   }
@@ -724,12 +821,12 @@ function selectVersion(version, el) {
   document.querySelectorAll('.release-version-item.active').forEach((n) => n.classList.remove('active'));
   if (el) el.classList.add('active');
   state.selectedVersion = version;
+  // Picking a release leaves Supplemental Downloads (content / ESX).
+  if (isSupplemental()) {
+    state.browseMode = 'binaries';
+    updateBrowsePanels();
+  }
   switchView('browse');
-  // ESX depot downloads aren't scoped to a VCF release at all - picking a
-  // release while Type = ESX just records it (in case the user switches
-  // Type back) without touching the ESX panel or firing a `binaries`/
-  // `artifacts` list.
-  if (state.browseMode === 'esx') return;
   $('current-version').textContent = version;
   loadBinaries();
 }
@@ -740,58 +837,114 @@ $('releases-nav-header').addEventListener('click', () => switchView('browse'));
 // ---------- Binaries ----------
 $('sku-select').addEventListener('change', () => state.selectedVersion && loadBinaries());
 $('type-select').addEventListener('change', () => {
-  syncBrowseModeFromType();
-  updateBrowsePanels();
-  if (state.browseMode !== 'esx' && state.selectedVersion) loadBinaries();
+  if (state.browseMode === 'binaries' && state.selectedVersion) loadBinaries();
 });
 $('search-input').addEventListener('input', (e) => {
   state.searchQuery = e.target.value;
   renderBinaries();
 });
 
-async function loadBinaries() {
+// Listings come from the server's persisted cache (lib/listingCache.js), so
+// this is normally instant even while a download holds the CLI. Only a
+// release/type never listed before - or `refresh` - runs the CLI.
+//   refresh:  re-run the CLI; current rows stay on screen until it answers
+//   keepRows: quiet re-read (e.g. a job just finished) - rows and selection kept
+async function loadBinaries({ refresh = false, keepRows = false } = {}) {
   const mySeq = ++state.loadSeq;
-  state.binariesLoading = true;
+  const inPlace = (refresh || keepRows) && state.binaries.length > 0;
   state.binariesError = null;
-  state.binaries = [];
-  state.selectedIds.clear();
+  if (inPlace) {
+    state.listingRefreshing = refresh;
+  } else {
+    state.binariesLoading = true;
+    state.binaries = [];
+    state.selectedIds.clear();
+    state.listingMeta = null;
+    state.listingRefreshing = false;
+  }
   renderBinaries();
+  renderListingMeta();
   updateSelectionUi();
 
   try {
-    let data;
-    if (state.browseMode === 'artifacts') {
-      const params = new URLSearchParams({
-        version: state.selectedVersion,
-        sku: $('sku-select').value,
-        ...(state.artifactFilter.category ? { category: state.artifactFilter.category } : {}),
-        ...(state.artifactFilter.component ? { component: state.artifactFilter.component } : {}),
-      });
-      data = await api(`/artifacts?${params}`);
-    } else {
-      const params = new URLSearchParams({
-        version: state.selectedVersion,
-        sku: $('sku-select').value,
-        type: $('type-select').value,
-      });
-      data = await api(`/binaries?${params}`);
-    }
+    const params = new URLSearchParams({
+      version: state.selectedVersion,
+      sku: $('sku-select').value,
+      type: $('type-select').value,
+      ...(refresh ? { refresh: 'true' } : {}),
+    });
+    const data = await api(`/binaries?${params}`);
     if (mySeq !== state.loadSeq) return; // a newer load started while this was in flight
     state.binaries = data.binaries;
+    if (inPlace) {
+      const ids = new Set(data.binaries.map((b) => b.id));
+      for (const id of [...state.selectedIds]) if (!ids.has(id)) state.selectedIds.delete(id);
+    }
+    state.listingMeta = { fetchedAt: data.fetchedAt, cached: data.cached };
     applySort();
-    if (data.fellBackToFamily) {
+    if (refresh) toast('List refreshed from Broadcom.');
+    if (data.fellBackToFamily && !inPlace) {
       toast(`No binaries pinned to exactly ${state.selectedVersion}; showing the full ${data.queriedVersion}.x family instead.`);
     }
   } catch (err) {
     if (mySeq !== state.loadSeq) return;
-    state.binariesError = err.message;
+    if (inPlace) toast(err.message, true);
+    else state.binariesError = err.message;
   } finally {
     if (mySeq === state.loadSeq) {
       state.binariesLoading = false;
+      state.listingRefreshing = false;
       renderBinaries();
+      renderListingMeta();
     }
   }
 }
+
+// Every time in the GUI is 24-hour, whatever the browser's locale.
+const TIME_24H = { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' };
+function fmtTime(ts) {
+  return new Date(ts).toLocaleTimeString([], TIME_24H);
+}
+function fmtDateTime(ts) {
+  return new Date(ts).toLocaleString([], { ...TIME_24H, day: 'numeric', month: 'short', year: 'numeric' });
+}
+
+// "today 03:00" / "21 Nov, 03:00" - short enough for a one-line strip.
+function formatWhen(ts) {
+  if (!ts) return '';
+  const d = new Date(ts);
+  const time = fmtTime(ts);
+  if (d.toDateString() === new Date().toDateString()) return `today ${time}`;
+  return `${d.toLocaleDateString([], { day: 'numeric', month: 'short' })}, ${time}`;
+}
+
+function renderListingMeta() {
+  const strip = $('listing-meta');
+  const meta = state.listingMeta;
+  if (!meta && !state.listingRefreshing) {
+    strip.classList.add('hidden');
+    return;
+  }
+  strip.classList.remove('hidden');
+  const btn = $('refresh-listing-btn');
+  btn.disabled = state.listingRefreshing;
+  if (state.listingRefreshing) {
+    $('listing-meta-pill').textContent = 'Refreshing';
+    $('listing-meta-pill').className = 'listing-pill listing-pill-busy';
+    $('listing-meta-text').textContent = anyJobRunning()
+      ? 'Queued behind the current download - this list stays usable meanwhile.'
+      : 'Asking Broadcom for the latest list…';
+    return;
+  }
+  $('listing-meta-pill').textContent = meta.cached ? 'Cached' : 'Fresh';
+  $('listing-meta-pill').className = 'listing-pill';
+  $('listing-meta-text').textContent = `Listed ${formatWhen(meta.fetchedAt)}. Download status is live from the depot.`;
+}
+
+$('refresh-listing-btn').addEventListener('click', () => {
+  if (state.browseMode === 'content') loadContent({ refresh: true });
+  else if (state.selectedVersion && state.browseMode === 'binaries') loadBinaries({ refresh: true });
+});
 
 function renderBinariesPlaceholder(text) {
   $('binaries-tbody').innerHTML = `<tr><td colspan="7" class="hint">${escapeHtml(text)}</td></tr>`;
@@ -818,7 +971,7 @@ function renderBinaries() {
     renderBinariesPlaceholder(state.binariesError);
     return;
   }
-  if (!state.selectedVersion) {
+  if (!state.selectedVersion && state.browseMode !== 'content') {
     renderBinariesPlaceholder('Pick a version from the left to list its binaries.');
     return;
   }
@@ -833,9 +986,10 @@ function renderBinaries() {
   }
 
   const query = state.searchQuery.trim().toLowerCase();
-  const visible = query
-    ? state.binaries.filter((b) => (b.component_full_name || '').toLowerCase().includes(query))
-    : state.binaries;
+  const visible = state.binaries.filter(
+    (b) =>
+      !query || (b.component_full_name || '').toLowerCase().includes(query)
+  );
   state.visibleBinaries = visible;
 
   if (visible.length === 0) {
@@ -844,7 +998,19 @@ function renderBinaries() {
     return;
   }
 
+  // Supplemental Downloads: group rows under their component (default order
+  // only - sorting by a column shows a flat list).
+  const inContent = state.browseMode === 'content';
+  let lastName = null;
   for (const b of visible) {
+    if (inContent && !state.sortKey && b.component_full_name !== lastName) {
+      lastName = b.component_full_name;
+      const n = visible.filter((x) => x.component_full_name === lastName).length;
+      const g = document.createElement('tr');
+      g.className = 'grp-row';
+      g.innerHTML = `<td colspan="7">${escapeHtml(lastName)}<span class="meta">${n} version${n === 1 ? '' : 's'}</span></td>`;
+      tbody.appendChild(g);
+    }
     const tr = document.createElement('tr');
     const live = state.liveStatusByBinaryId[b.id];
     if ((live && live.status === 'done') || (!live && b.downloaded)) tr.classList.add('row-downloaded');
@@ -853,7 +1019,7 @@ function renderBinaries() {
       <td><input type="checkbox" class="row-check" data-id="${escapeHtml(b.id)}" ${state.selectedIds.has(b.id) ? 'checked' : ''} /></td>
       <td>${escapeHtml(b.component_full_name || '')}</td>
       <td>${escapeHtml(b.version || '')}</td>
-      <td>${escapeHtml(b.type || '')}</td>
+      <td>${inContent ? (b.releases || []).map((r) => `<span class="rel-chip">${escapeHtml(r)}</span>`).join('') : escapeHtml(b.type || '')}</td>
       <td>${escapeHtml(b.release_date || '')}</td>
       <td>${escapeHtml(b.size || '')}</td>
       <td>${downloadedCellHtml(b, live)}</td>
@@ -896,18 +1062,34 @@ function parseDate(str) {
   return new Date(Number(m[3]), Number(m[1]) - 1, Number(m[2])).getTime();
 }
 
+// Versions compare numerically per part (9.1.10 after 9.1.2), whatever else is in the tag ("v1.31.1+vmware.1" -> 1.31.1.1).
+const normVer = (v) => String(v || '').replace(/[^0-9.]/g, '.').replace(/\.+/g, '.').replace(/^\./, '');
+// The newest release a row is listed for (Supplemental Downloads' "Listed for release" column).
+const newestRelease = (b) => (b.releases || []).map(normVer).sort(cmpVersion).pop() || '';
+
 const SORT_ACCESSORS = {
   component_full_name: (b) => (b.component_full_name || '').toLowerCase(),
+  version: (b) => normVer(b.version),
+  type: (b) => (b.type || '').toLowerCase(),   // the column is "Type" for releases, "Listed for release" for Supplemental Downloads
   release_date: (b) => parseDate(b.release_date),
   size: (b) => parseSize(b.size),
   downloaded: (b) => (b.downloaded ? 2 : b.partial || b.incomplete ? 1 : 0),
+};
+// Columns that need more than "string or number": Version is a dotted number, "Listed for release" is a list.
+const SORT_COMPARE = {
+  version: (a, b) => cmpVersion(normVer(a.version), normVer(b.version)),
+  type: (a, b) => (state.browseMode === 'content'
+    ? cmpVersion(newestRelease(a), newestRelease(b)) || (a.releases || []).length - (b.releases || []).length
+    : (a.type || '').localeCompare(b.type || '')),
 };
 
 function applySort() {
   if (!state.sortKey) return;
   const accessor = SORT_ACCESSORS[state.sortKey];
   const dir = state.sortDir;
+  const custom = SORT_COMPARE[state.sortKey];
   state.binaries.sort((a, b) => {
+    if (custom) return custom(a, b) * dir;
     const av = accessor(a);
     const bv = accessor(b);
     return typeof av === 'string' ? av.localeCompare(bv) * dir : (av - bv) * dir;
@@ -973,13 +1155,13 @@ function updateSelectionUi() {
   // Deletable = anything on disk. For artifacts that includes "partial"
   // rows (interrupted OCI pulls) so a half-download can be cleared out.
   const downloadedCount = selected.filter(
-    (b) => b.downloaded || b.incomplete || (state.browseMode === 'artifacts' && b.partial)
+    (b) => b.downloaded || b.incomplete || (state.browseMode === 'content' && b.partial)
   ).length;
 
   $('selection-summary').textContent = count > 0 ? `${count} selected — ${formatSize(totalBytes)}` : '';
   $('download-btn').disabled = count === 0;
   $('delete-btn').disabled = downloadedCount === 0;
-  $('verify-btn').disabled = state.browseMode === 'artifacts' || downloadedCount === 0;
+  $('verify-btn').disabled = state.browseMode === 'content' || downloadedCount === 0;
   $('delete-btn').textContent = downloadedCount > 0 ? `Delete selected (${downloadedCount})` : 'Delete selected';
 
   const visibleSelected = state.visibleBinaries.filter((b) => state.selectedIds.has(b.id)).length;
@@ -992,9 +1174,19 @@ let jobPollTimer = null;
 async function refreshJobs() {
   try {
     const data = await api('/downloads');
+    if (data.serverNow) state.serverSkew = data.serverNow - Date.now();
+    const wasRunning = new Set(state.jobs.filter((j) => j.status === 'running').map((j) => j.id));
     state.jobs = data.jobs;
     updateLiveStatusMap();
+    // A job just finished: re-read the table so its rows pick up the depot's
+    // Downloaded/Incomplete state (cheap - the listing comes from the cache).
+    const justFinished = state.jobs.some((j) => wasRunning.has(j.id) && j.status !== 'running');
+    if (justFinished && !state.binariesLoading) {
+      if (state.browseMode === 'content') loadContent({ keepRows: true });
+      else if (state.selectedVersion && state.browseMode === 'binaries') loadBinaries({ keepRows: true });
+    }
     renderBinaries();
+    if (state.listingRefreshing) renderListingMeta();
     if (!$('downloads-view').classList.contains('hidden')) renderDownloadsList();
 
     const anyRunning = state.jobs.some((j) => j.status === 'running');
@@ -1037,48 +1229,276 @@ function jobBinaryStatusHtml(b) {
   }
 }
 
-// Per-binary breakdown, so a running job's progress is visible here without
-// having to open the release table (which can't be listed at all while the
-// download holds the CLI lock).
-function renderJobBinaries(job) {
-  return (job.binaries || [])
-    .map(
-      (b) => `
-      <div class="job-binary-row">
-        <span class="job-binary-name">${escapeHtml(b.fullName || b.component)}${b.version ? ` <span class="meta">${escapeHtml(b.version)}</span>` : ''}</span>
-        <span class="job-binary-status">${jobBinaryStatusHtml(b)}</span>
-      </div>`
-    )
-    .join('');
+const JOB_ICON = { done: '✓', failed: '!', cancelled: '!' };
+
+// One item row: status icon, name + version, size, status/progress, plus a
+// timing line (rate/ETA while downloading, estimate while pending, duration
+// once done) when there's anything to say.
+function jobItemHtml(b, timing = '') {
+  const status = b.status || 'pending';
+  return `
+    <div class="job-item${status === 'downloading' ? ' job-item-now' : ''}">
+      <span class="job-icon job-icon-${escapeHtml(status)}">${JOB_ICON[status] || ''}</span>
+      <span class="job-item-name">
+        <span class="job-item-title">${escapeHtml(b.fullName || b.component || '')}</span>
+        ${b.version ? `<span class="job-item-version">${escapeHtml(b.version)}</span>` : ''}
+      </span>
+      <span class="job-item-size">${escapeHtml(b.size || '')}</span>
+      <span class="job-item-status">${jobBinaryStatusHtml(b)}${timing ? `<span class="job-item-timing">${timing}</span>` : ''}</span>
+    </div>`;
+}
+
+// Bytes done / total across a job, from each item's listed size and percent.
+function jobTotals(job) {
+  let total = 0;
+  let done = 0;
+  for (const b of job.binaries || []) {
+    const size = parseSize(b.size);
+    total += size;
+    done += b.status === 'done' ? size : (size * Math.max(0, Math.min(100, b.percent || 0))) / 100;
+  }
+  return { total, done };
+}
+
+// Older jobs (pre-1.5.2.1) have no label: fall back to the first item's
+// VCF version (a.b.c.d from a.b.c.d.build).
+function jobTitle(job) {
+  if (job.label) return job.label;
+  if (job.mode === 'verify') return 'Verify';
+  const v = (job.binaries || []).map((b) => b.version).find(Boolean);
+  return v ? String(v).split('.').slice(0, 4).join('.') : 'Download';
+}
+
+function formatRange(job) {
+  const start = formatWhen(job.startedAt);
+  if (!job.finishedAt) return `Started ${start}`;
+  const sameDay = new Date(job.startedAt).toDateString() === new Date(job.finishedAt).toDateString();
+  const end = sameDay
+    ? fmtTime(job.finishedAt)
+    : formatWhen(job.finishedAt);
+  return `${start} – ${end}`;
+}
+
+// ---------- Timing: rate / ETA / durations (Downloads page only) ----------
+// The server tracks each item's bytes, first/last progress time and a
+// smoothed rate (jobStore.trackBytes). A rate older than this is ignored -
+// that item has stopped reporting (finished, or the CLI moved on).
+// The CLI's progress lines are NOT once a second: they back off (2s, 4s, 8s,
+// 16s, 32s) and settle at one per ~60s, so a fixed 6s threshold called every
+// healthy long download "stalled". Stale = quiet for well over the longest
+// gap this item has shown (server-tracked maxGapMs), floor 6s, cap 10 min.
+const RATE_STALE_MIN_MS = 6000;
+function staleMs(x) {
+  return Math.min(Math.max(RATE_STALE_MIN_MS, 2.5 * (x.maxGapMs || 0)), 10 * 60 * 1000);
+}
+
+function serverNow() {
+  return Date.now() + (state.serverSkew || 0);
+}
+
+function formatDuration(ms) {
+  const total = Math.max(0, Math.round(ms / 1000));
+  if (total < 60) return `${total}s`;
+  const m = Math.floor(total / 60);
+  if (m < 60) return `${m}m ${String(total % 60).padStart(2, '0')}s`;
+  const h = Math.floor(m / 60);
+  if (h < 24) return `${h}h ${String(m % 60).padStart(2, '0')}m`;
+  return `${Math.floor(h / 24)}d ${h % 24}h`;
+}
+
+function formatClock(ts) {
+  return formatWhen(ts).replace(/^today /, '');
+}
+
+function formatRate(bps) {
+  return `${formatSize(bps)}/s`;
+}
+
+function liveRate(b) {
+  if (b.status !== 'downloading' || !b.rateBps || !b.lastAt) return 0;
+  return serverNow() - b.lastAt < staleMs(b) ? b.rateBps : 0;
+}
+
+function bytesLeft(b) {
+  if (b.status === 'done' || b.status === 'failed' || b.status === 'cancelled') return 0;
+  return Math.max(0, parseSize(b.size) - (b.bytesDone || 0));
+}
+
+// Whole-job estimate plus a per-item breakdown. Items download in the order
+// they were requested (the CLI works through its --id list), so a pending
+// item's start is everything ahead of it at the current overall rate.
+function jobTiming(job) {
+  const items = job.binaries || [];
+  const jobFresh = job.status === 'running' && job.rateBps && job.lastAt && serverNow() - job.lastAt < staleMs(job);
+  const rate = jobFresh ? job.rateBps : 0;
+  const now = serverNow();
+  const perItem = new Map();
+  let queued = 0; // bytes ahead of the next item, in request order
+
+  const ordered = [
+    ...items.filter((b) => b.status === 'downloading'),
+    ...items.filter((b) => b.status !== 'downloading'),
+  ];
+  for (const b of ordered) {
+    const left = bytesLeft(b);
+    if (b.status === 'downloading') {
+      const parts = [];
+      if (liveRate(b)) {
+        parts.push(formatRate(liveRate(b)));
+        if (left) parts.push(`${formatDuration((left / liveRate(b)) * 1000)} left`);
+        if (b.startedAt) parts.push(`${formatDuration(now - b.startedAt)} so far`);
+      } else if (b.lastAt) {
+        // The CLI only reports completion for the whole batch, so an item
+        // it has moved past sits here until the job ends - say so plainly
+        // rather than counting up a misleading "so far".
+        parts.push(`no progress for ${formatDuration(now - b.lastAt)}`);
+      } else {
+        parts.push('starting…');
+      }
+      perItem.set(b.id, parts.join(' · '));
+    } else if (left && rate) {
+      const startsIn = (queued / rate) * 1000;
+      perItem.set(b.id, `~${formatDuration((left / rate) * 1000)} · from ≈ ${formatClock(now + startsIn)}`);
+    } else if (b.status === 'done' && b.startedAt && b.lastAt > b.startedAt) {
+      const took = b.lastAt - b.startedAt;
+      const size = parseSize(b.size);
+      perItem.set(b.id, `in ${formatDuration(took)}${size ? ` · avg ${formatRate(size / (took / 1000))}` : ''}`);
+    }
+    queued += left;
+  }
+
+  const remaining = items.reduce((sum, b) => sum + bytesLeft(b), 0);
+  return {
+    rate,
+    elapsed: (job.finishedAt || now) - job.startedAt,
+    etaMs: rate && remaining ? (remaining / rate) * 1000 : null,
+    perItem,
+  };
+}
+
+const ITEM_ORDER = { downloading: 0, pending: 1, failed: 2, cancelled: 2, done: 3 };
+const DOWNLOAD_FILTERS = [
+  ['all', 'All', () => true],
+  ['active', 'In progress / pending', (b) => b.status === 'downloading' || b.status === 'pending' || !b.status],
+  ['done', 'Done', (b) => b.status === 'done'],
+  ['failed', 'Failed', (b) => b.status === 'failed' || b.status === 'cancelled'],
+];
+
+// A running job: summary bar, filter chips, and every item with the one
+// downloading now pinned on top.
+function runningJobHtml(job) {
+  const items = job.binaries || [];
+  const { total, done } = jobTotals(job);
+  const pct = total > 0 ? Math.floor((done / total) * 100) : 0;
+  const doneCount = items.filter((b) => b.status === 'done').length;
+  // The item the CLI reported on most recently - earlier ones can linger as
+  // "downloading" until the batch ends (see jobTiming).
+  const now = items
+    .filter((b) => b.status === 'downloading')
+    .sort((a, b) => (b.lastAt || 0) - (a.lastAt || 0))[0];
+  const timing = jobTiming(job);
+  const filter = DOWNLOAD_FILTERS.find(([key]) => key === state.downloadsFilter) || DOWNLOAD_FILTERS[0];
+  const shown = items
+    .filter(filter[2])
+    .slice()
+    .sort((a, b) => (ITEM_ORDER[a.status] ?? 1) - (ITEM_ORDER[b.status] ?? 1) || (a === now ? -1 : b === now ? 1 : 0));
+
+  const chips = DOWNLOAD_FILTERS.map(
+    ([key, label, fn]) =>
+      `<button type="button" class="job-chip" data-filter="${key}" aria-pressed="${key === filter[0]}">${label} <span>${items.filter(fn).length}</span></button>`
+  ).join('');
+
+  return `
+    <section class="job-card job-card-running" data-job-id="${escapeHtml(job.id)}">
+      <div class="job-card-head">
+        <div class="job-card-title">
+          <span class="job-status-badge job-status-running">Running</span>
+          <span class="job-card-label">${escapeHtml(jobTitle(job))}</span>
+          <span class="meta">${escapeHtml(formatRange(job))} · ${items.length} item${items.length === 1 ? '' : 's'}</span>
+        </div>
+        <button type="button" class="btn btn-ghost btn-small job-log-btn">View log</button>
+      </div>
+      <div class="job-overall">
+        <div class="progress-bar job-overall-bar"><div class="progress-bar-fill" style="width:${total > 0 ? ((done / total) * 100).toFixed(1) : 0}%"></div></div>
+        <div class="job-overall-stats">
+          <span><b>${pct}%</b> overall</span>
+          ${total > 0 ? `<span><b>${formatSize(done)}</b> of ${formatSize(total)}</span>` : ''}
+          <span><b>${doneCount}</b> of ${items.length} done</span>
+          ${timing.rate ? `<span><b>${formatRate(timing.rate)}</b></span>` : ''}
+          <span>Elapsed <b>${formatDuration(timing.elapsed)}</b></span>
+          <span>ETA <b>${timing.etaMs != null ? `${formatDuration(timing.etaMs)}` : '—'}</b>${timing.etaMs != null ? ` · done ≈ ${escapeHtml(formatClock(serverNow() + timing.etaMs))}` : timing.rate ? '' : ' (measuring…)'}</span>
+          ${now ? `<span>Now: <b>${escapeHtml(now.fullName || now.component || '')}</b></span>` : ''}
+        </div>
+      </div>
+      ${items.length > 1 ? `<div class="job-chips">${chips}</div>` : ''}
+      <div class="job-items">${shown.map((b) => jobItemHtml(b, timing.perItem.get(b.id) || '')).join('') || '<div class="job-item-empty">Nothing in this filter.</div>'}</div>
+    </section>`;
+}
+
+// A finished job: one summary line, expandable to the item list.
+function finishedJobHtml(job) {
+  const items = job.binaries || [];
+  const failed = items.filter((b) => b.status === 'failed' || b.status === 'cancelled').length;
+  const { total } = jobTotals(job);
+  const timing = jobTiming(job);
+  const took = job.finishedAt ? job.finishedAt - job.startedAt : 0;
+  const avg = job.mode !== 'verify' && total && took ? ` · avg ${formatRate(total / (took / 1000))}` : '';
+  const open = state.openJobIds.has(job.id);
+  const badge = job.status === 'complete' ? 'complete' : 'error';
+  return `
+    <details class="job-card job-card-finished" data-job-id="${escapeHtml(job.id)}"${open ? ' open' : ''}>
+      <summary>
+        <span class="job-status-badge job-status-${badge}">${escapeHtml(job.status)}</span>
+        <span class="job-summary-text"><b>${escapeHtml(jobTitle(job))}</b> · ${items.length} item${items.length === 1 ? '' : 's'}${failed ? `, ${failed} failed` : ''} · ${escapeHtml(formatRange(job))}${took ? ` · took ${formatDuration(took)}${avg}` : ''}</span>
+        <span class="job-summary-size">${job.mode === 'verify' || !total ? '' : formatSize(total)}</span>
+        <span class="job-chevron" aria-hidden="true">›</span>
+      </summary>
+      <div class="job-items">${items.map((b) => jobItemHtml(b, timing.perItem.get(b.id) || '')).join('')}</div>
+      <div class="job-card-foot"><button type="button" class="btn btn-ghost btn-small job-log-btn">View log</button></div>
+    </details>`;
 }
 
 function renderDownloadsList() {
   const list = $('downloads-list');
+  const running = state.jobs.filter((j) => j.status === 'running');
+  const finished = state.jobs.filter((j) => j.status !== 'running');
+  $('downloads-summary').textContent = state.jobs.length
+    ? `${running.length} running · ${finished.length} finished`
+    : '';
+
   if (state.jobs.length === 0) {
-    list.innerHTML = '<div class="hint">No downloads yet.</div>';
+    list.innerHTML = '<div class="hint">No downloads yet. Pick a release, tick what you need and press Download selected.</div>';
     return;
   }
 
-  list.innerHTML = '';
-  for (const job of state.jobs) {
-    const row = document.createElement('div');
-    row.className = 'download-job';
-    const started = new Date(job.startedAt).toLocaleString();
-    const finished = job.finishedAt ? new Date(job.finishedAt).toLocaleString() : null;
-    row.innerHTML = `
-      <div class="download-job-header">
-        <span class="job-status-badge job-status-${escapeHtml(job.status)}">${escapeHtml(job.status)}</span>
-        <span class="meta">${escapeHtml(started)}${finished ? ` — ${escapeHtml(finished)}` : ''}</span>
-      </div>
-      <div class="download-job-binaries">${renderJobBinaries(job)}</div>
-    `;
-    const viewBtn = document.createElement('button');
-    viewBtn.className = 'btn btn-ghost btn-small';
-    viewBtn.textContent = 'View log';
-    viewBtn.addEventListener('click', () => openDownloadLog(job.id));
-    row.appendChild(viewBtn);
-    list.appendChild(row);
-  }
+  // Re-rendered every 3s while a job runs - keep the reader's place.
+  const scrollTop = list.scrollTop;
+  list.innerHTML = `
+    ${running.map(runningJobHtml).join('')}
+    ${finished.length ? `<div class="downloads-section-label">History</div>${finished.map(finishedJobHtml).join('')}` : ''}`;
+  list.scrollTop = scrollTop;
+
+  list.querySelectorAll('.job-card').forEach((card) => {
+    const jobId = card.dataset.jobId;
+    card.querySelectorAll('.job-log-btn').forEach((btn) =>
+      btn.addEventListener('click', (e) => {
+        e.preventDefault();
+        openDownloadLog(jobId);
+      })
+    );
+    if (card.tagName === 'DETAILS') {
+      card.addEventListener('toggle', () => {
+        if (card.open) state.openJobIds.add(jobId);
+        else state.openJobIds.delete(jobId);
+      });
+    }
+  });
+  list.querySelectorAll('.job-chip').forEach((chip) =>
+    chip.addEventListener('click', () => {
+      state.downloadsFilter = chip.dataset.filter;
+      renderDownloadsList();
+    })
+  );
 }
 
 $('downloads-nav-btn').addEventListener('click', () => {
@@ -1099,13 +1519,14 @@ $('download-btn').addEventListener('click', async () => {
   if (ids.length === 0) return;
   const binaries = state.binaries.filter((b) => state.selectedIds.has(b.id));
 
-  const payload = { ids, binaries };
-  if (state.browseMode === 'artifacts') {
+  const typeLabel = $('type-select').selectedOptions[0] ? $('type-select').selectedOptions[0].textContent : '';
+  const payload = { ids, binaries, label: [state.selectedVersion, typeLabel].filter(Boolean).join(' · ') };
+  if (state.browseMode === 'content') {
+    // Each row carries the release it is downloaded against (queryVersion =
+    // its newest) and its category/component filter.
     payload.mode = 'artifacts';
-    payload.sku = $('sku-select').value;
-    payload.vcfVersion = state.selectedVersion;
-    payload.category = state.artifactFilter.category || null;
-    payload.component = state.artifactFilter.component || null;
+    payload.sku = 'VCF';
+    payload.label = `Supplemental · ${state.contentLabel}`;
   }
 
   openDownloadLog(null);
@@ -1132,7 +1553,12 @@ $('verify-btn').addEventListener('click', async () => {
   try {
     const { jobId } = await api('/download', {
       method: 'POST',
-      body: JSON.stringify({ mode: 'verify', ids: binaries.map((b) => b.id), binaries }),
+      body: JSON.stringify({
+        mode: 'verify',
+        ids: binaries.map((b) => b.id),
+        binaries,
+        label: `${state.selectedVersion || ''} · Verify`,
+      }),
     });
     streamDownload(jobId);
     refreshJobs();
@@ -1141,17 +1567,64 @@ $('verify-btn').addEventListener('click', async () => {
   }
 });
 
+// App-themed replacement for window.confirm() (the browser's own dialog
+// ignores the theme and is labelled "An embedded page at ..." inside the
+// vcf-lab-toolkit iframe). Resolves true/false. Destructive confirms focus
+// Cancel so a stray Enter can't delete anything; Esc / backdrop click cancel.
+function confirmDialog({ title, message, confirmLabel = 'OK', danger = false }) {
+  return new Promise((resolve) => {
+    const modal = $('confirm-modal');
+    const ok = $('confirm-ok-btn');
+    const cancel = $('confirm-cancel-btn');
+    const previousFocus = document.activeElement;
+    $('confirm-title').textContent = title;
+    $('confirm-message').textContent = message;
+    ok.textContent = confirmLabel;
+    ok.className = `btn ${danger ? 'btn-danger' : 'btn-primary'}`;
+    modal.classList.remove('hidden');
+    (danger ? cancel : ok).focus();
+
+    function done(result) {
+      modal.classList.add('hidden');
+      ok.removeEventListener('click', onOk);
+      cancel.removeEventListener('click', onCancel);
+      modal.removeEventListener('mousedown', onBackdrop);
+      document.removeEventListener('keydown', onKey, true);
+      if (previousFocus && previousFocus.focus) previousFocus.focus();
+      resolve(result);
+    }
+    const onOk = () => done(true);
+    const onCancel = () => done(false);
+    const onBackdrop = (e) => { if (e.target === modal) done(false); };
+    const onKey = (e) => {
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); done(false); }
+      else if (e.key === 'Tab') { // keep focus inside the dialog
+        e.preventDefault();
+        (document.activeElement === ok ? cancel : ok).focus();
+      }
+    };
+    ok.addEventListener('click', onOk);
+    cancel.addEventListener('click', onCancel);
+    modal.addEventListener('mousedown', onBackdrop);
+    document.addEventListener('keydown', onKey, true);
+  });
+}
+
 $('delete-btn').addEventListener('click', async () => {
-  const artifacts = state.browseMode === 'artifacts';
+  const artifacts = state.browseMode === 'content';
   const toDelete = state.binaries.filter(
     (b) => state.selectedIds.has(b.id) && (b.downloaded || b.incomplete || (artifacts && b.partial))
   );
   if (toDelete.length === 0) return;
 
   const noun = artifacts ? 'artifact' : 'binary';
-  const confirmed = window.confirm(
-    `Delete ${toDelete.length} ${noun}${toDelete.length === 1 ? '' : 's'} from the depot store? This removes the files on disk and can't be undone.`
-  );
+  const count = `${toDelete.length} ${noun}${toDelete.length === 1 ? '' : 's'}`;
+  const confirmed = await confirmDialog({
+    title: `Delete ${count}?`,
+    message: "This removes the files from the depot store on disk and can't be undone.",
+    confirmLabel: 'Delete',
+    danger: true,
+  });
   if (!confirmed) return;
 
   try {
@@ -1256,7 +1729,7 @@ $('esx-download-btn').addEventListener('click', async () => {
     openDownloadLog(null);
     const { jobId } = await api('/download', {
       method: 'POST',
-      body: JSON.stringify({ mode: 'esx', ids: ['esx-depot'], binaries }),
+      body: JSON.stringify({ mode: 'esx', ids: ['esx-depot'], binaries, label: 'ESX depot' }),
     });
     streamDownload(jobId);
     refreshJobs();
@@ -1314,7 +1787,7 @@ async function loadCliLogs() {
       row.innerHTML = `
         <div class="download-job-header">
           <span class="job-status-badge job-status-${entry.kind === 'text' ? 'running' : 'complete'}">${entry.kind === 'text' ? 'current' : entry.kind === 'archive' ? 'archived' : 'other'}</span>
-          <span class="meta">${escapeHtml(new Date(entry.mtimeMs).toLocaleString())} — ${formatSize(entry.size)}</span>
+          <span class="meta">${escapeHtml(fmtDateTime(entry.mtimeMs))} — ${formatSize(entry.size)}</span>
         </div>
         <div class="download-job-binaries">${escapeHtml(entry.name)}</div>
       `;
@@ -1391,8 +1864,89 @@ $('log-load-full-btn').addEventListener('click', () => {
   if (selectedLogName) viewCliLog(selectedLogName, { full: true });
 });
 
+// ---------- Supplemental Downloads (1.5.2.10): OCI artifacts + ESX, not tied to one release ----------
+// The artifacts are listed once per category with the releases each is listed
+// for (GET /api/content merges the per-release listings the server caches).
+function cmpVer(x, y) {
+  const n = (v) => String(v).replace(/[^0-9.]/g, '.').replace(/\.+/g, '.');
+  return cmpVersion(n(y), n(x)); // newest first
+}
+
+function selectSupplemental() {
+  document.querySelectorAll('.release-version-item.active').forEach((n) => n.classList.remove('active'));
+  state.selectedVersion = null;
+  applySupplemental();
+  switchView('browse');
+}
+
+function applySupplemental() {
+  const sel = $('supp-select');
+  if (!sel.selectedOptions[0]) return;
+  state.contentKey = sel.value;
+  state.contentLabel = sel.selectedOptions[0].textContent;
+  state.browseMode = sel.value === 'esx' ? 'esx' : 'content';
+  state.loadSeq++; // drop any release listing still in flight
+  state.binariesLoading = false;
+  updateBrowsePanels();
+  $('supp-nav-btn').classList.add('active');
+  if (state.browseMode === 'content') loadContent();
+}
+
+async function loadContent({ refresh = false, keepRows = false } = {}) {
+  const mySeq = ++state.loadSeq;
+  const inPlace = (refresh || keepRows) && state.binaries.length > 0;
+  state.binariesError = null;
+  if (inPlace) {
+    state.listingRefreshing = refresh;
+  } else {
+    state.binariesLoading = true;
+    state.binaries = [];
+    state.selectedIds.clear();
+    state.listingMeta = null;
+    state.listingRefreshing = false;
+  }
+  renderBinaries();
+  renderListingMeta();
+  updateSelectionUi();
+
+  try {
+    const params = new URLSearchParams({ key: state.contentKey, ...(refresh ? { refresh: 'true' } : {}) });
+    const data = await api(`/content?${params}`);
+    if (mySeq !== state.loadSeq) return;
+    // Default order: component A-Z, newest version first within each.
+    state.binaries = data.binaries.sort(
+      (x, y) => x.component_full_name.localeCompare(y.component_full_name) || cmpVer(x.version, y.version)
+    );
+    if (inPlace) {
+      const ids = new Set(data.binaries.map((b) => b.id));
+      for (const id of [...state.selectedIds]) if (!ids.has(id)) state.selectedIds.delete(id);
+    }
+    state.listingMeta = { fetchedAt: data.fetchedAt, cached: data.cached };
+    applySort();
+    if (refresh) toast('List refreshed from Broadcom.');
+    if (data.errors && data.errors.length) {
+      toast(`Could not list ${data.errors.map((e) => e.version).join(', ')}: ${data.errors[0].error}`, true);
+    }
+  } catch (err) {
+    if (mySeq !== state.loadSeq) return;
+    if (inPlace) toast(err.message, true);
+    else state.binariesError = err.message;
+  } finally {
+    if (mySeq === state.loadSeq) {
+      state.binariesLoading = false;
+      state.listingRefreshing = false;
+      renderBinaries();
+      renderListingMeta();
+      updateSelectionUi();
+    }
+  }
+}
+
+$('supp-nav-btn').addEventListener('click', selectSupplemental);
+$('supp-select').addEventListener('change', applySupplemental);
+
 // ---------- Init ----------
-['sku-select', 'type-select', 'schedule-mode-input'].forEach((id) => enhanceSelect($(id)));
+['sku-select', 'type-select', 'supp-select', 'schedule-mode-input'].forEach((id) => enhanceSelect($(id)));
 loadVersion();
 loadCliVersion();
 loadReleases();

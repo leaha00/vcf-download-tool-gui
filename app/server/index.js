@@ -11,6 +11,9 @@ publicApp.use('/api', apiRouter);
 publicApp.use(express.static(path.join(__dirname, 'public')));
 
 refreshScheduler.start();
+// Fill whatever listings aren't cached yet (nothing at all when the cache on
+// disk is complete) so first clicks are instant - see lib/cacheWarmer.js.
+require('./lib/cacheWarmer').startIfNeeded();
 
 publicApp.listen(PORT, () => {
   console.log(`VCF Download Tool GUI listening on port ${PORT}`);

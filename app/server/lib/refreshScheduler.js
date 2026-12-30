@@ -1,5 +1,13 @@
 const scheduleStore = require('./scheduleStore');
-const releaseCache = require('./releaseCache');
+const cacheWarmer = require('./cacheWarmer');
+
+// The scheduled run is the same job as Settings' "Full refresh now": re-scan
+// the release tree, then re-list every release/SKU/type (lib/cacheWarmer.js).
+// It queues on the CLI lock one call at a time, so it waits for a download.
+function scheduledRefresh() {
+  cacheWarmer.start('full');
+  return Promise.resolve();
+}
 
 // Checked twice a minute (not once) so a slow event-loop tick can't push a
 // check past the target minute and skip it entirely.
@@ -37,8 +45,8 @@ function tick() {
 
   lastFiredKey = key;
   scheduleStore.recordRun();
-  releaseCache.getReleases({ forceRefresh: true }).catch(() => {
-    // best-effort - a failed scheduled scan just leaves the existing cache
+  scheduledRefresh().catch(() => {
+    // best-effort - a failed scheduled scan just leaves the existing caches
     // in place, same as any other failed refresh
   });
 }

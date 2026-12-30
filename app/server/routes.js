@@ -7,10 +7,14 @@ const { APP_VERSION, DEPOT_DIR, DOWNLOAD_LOGS_DIR } = require('./lib/config');
 const tokenStore = require('./lib/tokenStore');
 const depotId = require('./lib/depotId');
 const scheduleStore = require('./lib/scheduleStore');
+const cacheWarmer = require('./lib/cacheWarmer');
+const cacheSettings = require('./lib/cacheSettings');
 const { getReleases } = require('./lib/releaseCache');
 const { listBinaries, deleteBinaries } = require('./lib/binaries');
 const depotIndex = require('./lib/depotIndex');
+const listingCache = require('./lib/listingCache');
 const artifactsIndex = require('./lib/artifactsIndex');
+const supplemental = require('./lib/supplemental');
 const { startDownload, getLiveJob } = require('./lib/downloadJobs');
 const jobStore = require('./lib/jobStore');
 const cliLogs = require('./lib/cliLogs');
@@ -88,6 +92,7 @@ router.post('/cli/install', cliUpload.single('archive'), async (req, res) => {
   }
   try {
     await cliInstall.installFromUpload(req.file.path);
+    cacheWarmer.startIfNeeded(); // reinstall clears the listing cache - re-fill it
     res.json(cliInstall.getInstallStatus());
   } catch (err) {
     const status = err instanceof cliInstall.CliInstallError ? 400 : 500;
@@ -131,6 +136,8 @@ router.get('/token', (req, res) => {
 router.post('/token', (req, res) => {
   try {
     tokenStore.save(req.body && req.body.token);
+    listingCache.clear(); // a different code can mean different entitlements
+    cacheWarmer.startIfNeeded(); // ...so re-fill it (needs a CLI; no-op without one)
     res.json(tokenStore.getStatus());
   } catch (err) {
     handleError(res, err);
@@ -162,6 +169,33 @@ router.post('/depot-id', (req, res) => {
   }
 });
 
+router.get('/cache/status', (req, res) => {
+  res.json({ ...cacheWarmer.getStatus(), serverNow: Date.now() });
+});
+
+router.get('/cache/settings', (req, res) => {
+  // `known`: the frontend sends the lines it lists so the pre-9 default can be shown
+  const known = String(req.query.known || '').split(',').filter(Boolean);
+  res.json(cacheSettings.getSettings(known));
+});
+
+router.post('/cache/settings', (req, res) => {
+  try {
+    res.json(cacheSettings.setDisabled(req.body && req.body.disabled));
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// Settings' "Full refresh now": the scheduled refresh, run on demand.
+router.post('/cache/refresh', (req, res) => {
+  if (!cacheWarmer.start('full')) {
+    res.status(409).json({ error: 'A cache refresh is already running.' });
+    return;
+  }
+  res.json(cacheWarmer.getStatus());
+});
+
 router.get('/schedule', (req, res) => {
   res.json({
     ...scheduleStore.getSchedule(),
@@ -184,17 +218,29 @@ router.get('/releases', async (req, res) => {
     const forceRefresh = req.query.refresh === 'true';
     const data = await getReleases({ forceRefresh });
     res.json(data);
+    // A Refresh may have found new releases: cache whatever they're missing
+    // (never re-lists what's already cached - that is "Refresh list" / Full refresh).
+    if (forceRefresh && !data.degraded) cacheWarmer.start('missing');
   } catch (err) {
     handleError(res, err);
   }
 });
 
+// Served from lib/listingCache.js (persisted, no TTL) so picking a release
+// never waits behind a running download; `?refresh=true` re-runs the CLI.
+// downloaded/incomplete are always computed fresh from the depot.
 router.get('/binaries', async (req, res) => {
   try {
-    const { version, sku, type } = req.query;
-    const result = await listBinaries({ version, sku, type });
+    const { version, sku = 'VCF', type = 'BOTH' } = req.query;
+    if (!version) throw new Error('version is required');
+    const listing = await listingCache.get(
+      'binaries',
+      { version, sku, type },
+      () => listBinaries({ version, sku, type }),
+      { forceRefresh: req.query.refresh === 'true' }
+    );
     const index = await depotIndex.getIndex();
-    result.binaries = result.binaries.map((b) => {
+    const binaries = listing.data.binaries.map((b) => {
       // A file that's present but the wrong size (vs Broadcom's published
       // catalog - see lib/integrity.js) is not a usable download: surface it
       // as `incomplete` instead of `downloaded`.
@@ -205,7 +251,7 @@ router.get('/binaries', async (req, res) => {
         incomplete,
       };
     });
-    res.json(result);
+    res.json({ ...listing.data, binaries, fetchedAt: listing.fetchedAt, cached: listing.cached });
   } catch (err) {
     handleError(res, err);
   }
@@ -220,14 +266,46 @@ router.get('/artifacts', async (req, res) => {
       res.status(409).json({ error: 'The installed CLI is older than 9.1.1 - artifacts are not available.' });
       return;
     }
-    const { version, sku, category, component } = req.query;
-    const result = await listArtifacts({ version, sku, category, component });
+    const { version, sku = 'VCF', category, component } = req.query;
+    if (!version) throw new Error('version is required');
+    const listing = await listingCache.get(
+      'artifacts',
+      { version, sku, category, component },
+      () => listArtifacts({ version, sku, category, component }),
+      { forceRefresh: req.query.refresh === 'true' }
+    );
     const idx = await artifactsIndex.getIndex();
-    const binaries = result.artifacts.map((a) => {
-      const st = artifactsIndex.artifactState(idx, a.component, a.version);
+    const binaries = listing.data.artifacts.map((a) => {
+      const st = artifactsIndex.artifactState(idx, a.component, a.version, a.size);
       return { ...a, downloaded: st === 'downloaded', partial: st === 'partial' };
     });
-    res.json({ binaries, queriedVersion: result.queriedVersion });
+    res.json({
+      binaries,
+      queriedVersion: listing.data.queriedVersion,
+      fetchedAt: listing.fetchedAt,
+      cached: listing.cached,
+    });
+  } catch (err) {
+    handleError(res, err);
+  }
+});
+
+// Supplemental Downloads: one artifact category/component across every release
+// it is listed for (see lib/supplemental.js). Same row shape as /artifacts plus
+// `releases` (newest first) and `queryVersion`.
+router.get('/content', async (req, res) => {
+  try {
+    if (!(await cliAtLeast(ARTIFACTS_MIN_CLI))) {
+      res.status(409).json({ error: 'The installed CLI is older than 9.1.1 - artifacts are not available.' });
+      return;
+    }
+    const out = await supplemental.listContent(req.query.key, { refresh: req.query.refresh === 'true' });
+    const idx = await artifactsIndex.getIndex();
+    const binaries = out.rows.map((a) => {
+      const st = artifactsIndex.artifactState(idx, a.component, a.version, a.size);
+      return { ...a, downloaded: st === 'downloaded', partial: st === 'partial' };
+    });
+    res.json({ binaries, releases: out.versions, errors: out.errors, fetchedAt: out.fetchedAt, cached: out.cached });
   } catch (err) {
     handleError(res, err);
   }
@@ -274,7 +352,9 @@ router.post('/delete', async (req, res) => {
 });
 
 router.get('/downloads', (req, res) => {
-  res.json({ jobs: jobStore.listJobs() });
+  // serverNow lets the page judge how fresh each item's rate is (lastAt)
+  // without trusting the browser's clock to match the server's.
+  res.json({ jobs: jobStore.listJobs(), serverNow: Date.now() });
 });
 
 router.post('/download', (req, res) => {
@@ -283,18 +363,30 @@ router.post('/download', (req, res) => {
     const ids = body.ids;
     const binaries = body.binaries || [];
 
-    const opts = {};
+    // Free-text title for the Downloads page only - never used for anything else.
+    const opts = { label: typeof body.label === 'string' ? body.label.slice(0, 80) : '' };
     if (body.mode === 'artifacts') {
       const category = body.category || null;
       const component = body.component || null;
       if (category && !CATEGORY_KEYS.has(category)) throw new Error(`Unknown artifact category: ${category}`);
       if (component && !COMPONENT_KEYS.has(component)) throw new Error(`Unknown artifact component: ${component}`);
-      if (!category && !component) throw new Error('An artifact category or component is required');
-      if (!body.vcfVersion) throw new Error('A VCF version is required for artifact downloads');
+      // Supplemental Downloads rows carry their own release (queryVersion) and
+      // filter, so one selection can span releases; the job-level values are
+      // the fallback for a request that names them once.
+      const rowsOk = binaries.length > 0 && binaries.every((b) => b.queryVersion && b.filter);
+      if (!rowsOk) {
+        if (!category && !component) throw new Error('An artifact category or component is required');
+        if (!body.vcfVersion) throw new Error('A VCF version is required for artifact downloads');
+      }
+      for (const b of binaries) {
+        const f = b.filter || {};
+        if (f.category && !CATEGORY_KEYS.has(f.category)) throw new Error(`Unknown artifact category: ${f.category}`);
+        if (f.component && !COMPONENT_KEYS.has(f.component)) throw new Error(`Unknown artifact component: ${f.component}`);
+      }
       opts.mode = 'artifacts';
       opts.sku = body.sku || 'VCF';
       opts.vcfVersion = body.vcfVersion;
-      opts.filter = category ? { category } : { component };
+      opts.filter = category ? { category } : component ? { component } : {};
     } else if (body.mode === 'esx') {
       opts.mode = 'esx';
     } else if (body.mode === 'verify') {

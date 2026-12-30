@@ -17,15 +17,8 @@ set -e
 if [ "$(id -u)" = "0" ]; then
   chown -R 1500:1500 /data/token
 
-  # NFS enforces root_squash by default, mapping this "root" to an
-  # unprivileged remote identity before it reaches the export - chmod here
-  # typically can't override existing permissions, so this is genuinely
-  # best-effort, same as it always was. If it doesn't take (check with
-  # `ls -l` on the mount from the host), the export needs to already permit
-  # UID 1500 - see README.md "Permissions".
-  if [ -d "$DEPOT_DIR" ]; then
-    chmod -R a+rwx "$DEPOT_DIR" 2>/dev/null || true
-  fi
+  # The depot is deliberately NOT chmod'ed: new files take the depot root's
+  # permissions via the app's startup umask (lib/depotUmask.js).
 
   exec setpriv --reuid=1500 --regid=1500 --clear-groups --no-new-privs "$@"
 fi

@@ -4,6 +4,7 @@ const { spawn } = require('child_process');
 const { CLI_DIR, CLI_STAGING_DIR, XDG_DATA_HOME } = require('./config');
 const { acquireCliLock } = require('./cliRunner');
 const cliVersion = require('./cliVersion');
+const listingCache = require('./listingCache');
 const { isPermissionError, PERMISSION_HINT } = require('./tokenPermissionHint');
 
 class CliInstallError extends Error {}
@@ -140,6 +141,9 @@ async function installFromUpload(archivePath) {
     fs.renameSync(CLI_STAGING_DIR, CLI_DIR);
 
     cliVersion.invalidate();
+    // A different CLI can answer the same listing differently (9.1.1
+    // changed `binaries list`'s defaults), so cached listings are dropped.
+    listingCache.clear();
   } catch (err) {
     if (err instanceof CliInstallError) throw err;
     // A stale-permission /data/token (pre-v1.5.1.3 volume, see

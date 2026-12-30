@@ -3,6 +3,7 @@ const path = require('path');
 const express = require('express');
 const depotServe = require('./lib/depotServe');
 const { getDepotStorage } = require('./lib/diskUsage');
+const { fileModeFor } = require('./lib/depotUmask');
 
 const router = express.Router();
 
@@ -147,6 +148,10 @@ router.put('/depot/*', async (req, res) => {
   // if the target appears between the access() check above and this open) -
   // the check above just gives the common case a clearer error message.
   const writeStream = fs.createWriteStream(resolved, { flags: 'wx' });
+  // New file takes the depot root's mode (depotUmask.js); createWriteStream's
+  // mode would be masked by the process umask, so set it once it is open.
+  const fileMode = fileModeFor();
+  if (fileMode !== null) writeStream.on('open', (fd) => fs.fchmod(fd, fileMode, () => {}));
   let responded = false;
 
   const fail = (status, message) => {

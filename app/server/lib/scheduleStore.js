@@ -3,7 +3,7 @@ const { SCHEDULE_FILE } = require('./config');
 
 const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
 
-const DEFAULT_SCHEDULE = { enabled: false, mode: 'daily', time: '03:00', days: [], lastRunAt: null };
+const DEFAULT_SCHEDULE = { enabled: true, mode: 'weekly', time: '03:00', days: [0], lastRunAt: null } // Sundays 03:00 (1.5.2.4); only applies where nothing has been saved;
 
 function load() {
   try {

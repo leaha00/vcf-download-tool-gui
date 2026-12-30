@@ -63,7 +63,8 @@ RUN groupadd -r -g 1500 vcfgui \
     && useradd -r -u 1500 -g vcfgui -d /app vcfgui \
     && mkdir -p /data/token /mnt/vcf-depot \
     && chown -R vcfgui:vcfgui /app /data/token /mnt/vcf-depot \
-    && chmod +x /entrypoint.sh
+    && chmod 755 /entrypoint.sh \
+    && chmod -R a+rX /app
 
 # No USER here (stays root by default) - entrypoint.sh only self-heals an
 # existing volume's ownership when it actually finds itself running as root

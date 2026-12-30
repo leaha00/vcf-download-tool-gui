@@ -3,7 +3,7 @@ const fsp = require('fs/promises');
 const { runCli } = require('./cliRunner');
 const { parseTable } = require('./tableParser');
 const { cliAtLeast } = require('./cliVersion');
-const { matchesVersion, isExcludedFor, COMP_ROOT } = require('./depotIndex');
+const { matchesRow, isExcludedFor, COMP_ROOT } = require('./depotIndex');
 const { TOKEN_FILE } = require('./config');
 
 // CLI >= 9.1.1 defaults `binaries list` to latest=true - one row per
@@ -101,10 +101,9 @@ async function deleteBinaries(binaries) {
       continue; // component dir gone already - nothing on disk to remove
     }
 
-    const vcfVersion = String(b.version).split('.').slice(0, 4).join('.');
     for (const entry of entries) {
       if (!entry.isFile()) continue;
-      if (!matchesVersion(entry.name, vcfVersion)) continue;
+      if (!matchesRow(entry.name, b.version)) continue;
       if (isExcludedFor(b.component, b.type, entry.name)) continue;
 
       const filePath = path.join(compDir, entry.name);

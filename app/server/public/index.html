@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content" />
   <title>VCF Download Tool GUI</title>
   <link rel="stylesheet" href="style.css" />
   <script>
@@ -28,7 +28,29 @@
     <div class="brand">
       <span class="brand-name">VCF Download Tool GUI</span>
       <span id="app-version" class="brand-version">v...</span>
-      <span id="cli-version" class="brand-cli-version"></span>
+    </div>
+    <span id="cli-version" class="brand-cli-version"></span>
+    <h1 id="page-title">Releases</h1>
+    <div id="topbar-slot" class="topbar-slot">
+      <label id="sku-label">
+        SKU
+        <select id="sku-select">
+          <option value="VCF">VCF</option>
+          <option value="VVF">VVF</option>
+        </select>
+      </label>
+      <label id="type-label">
+        Type
+        <select id="type-select">
+          <option value="BOTH">Install + Upgrade</option>
+          <option value="INSTALL">Install</option>
+          <option value="UPGRADE">Upgrade</option>
+        </select>
+      </label>
+      <label id="supp-label" class="hidden">
+        Content
+        <select id="supp-select"></select>
+      </label>
     </div>
     <div id="storage-bar-wrap" class="storage-bar-wrap hidden" title="">
       <div class="progress-bar storage-bar">
@@ -53,10 +75,22 @@
             <button id="refresh-releases-btn" class="btn btn-ghost btn-small" title="Re-scan the depot for new releases">Refresh</button>
           </div>
           <div id="releases-meta" class="meta"></div>
+          <div id="cache-progress" class="meta hidden"></div>
           <div id="releases-list" class="releases-list">
             <div class="hint">Loading releases…</div>
           </div>
         </div>
+
+        <button type="button" id="supp-nav-btn" class="nav-item">
+          <span class="nav-icon">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 3 3 7.5l9 4.5 9-4.5L12 3Z" />
+              <path d="m3 12 9 4.5 9-4.5" />
+              <path d="m3 16.5 9 4.5 9-4.5" />
+            </svg>
+          </span>
+          Supplemental Downloads
+        </button>
 
         <button type="button" id="logs-nav-btn" class="nav-item">
           <span class="nav-icon">
@@ -103,26 +137,8 @@
 
     <section class="content">
       <div id="browse-view" class="content-view">
-        <div class="filters panel">
-          <label>
-            SKU
-            <select id="sku-select">
-              <option value="VCF">VCF</option>
-              <option value="VVF">VVF</option>
-            </select>
-          </label>
-          <label>
-            Type
-            <select id="type-select">
-              <option value="BOTH">Install + Upgrade</option>
-              <option value="INSTALL">Install</option>
-              <option value="UPGRADE">Upgrade</option>
-            </select>
-          </label>
-          <div class="current-version" id="current-version">No version selected</div>
-        </div>
-
         <div id="table-panel" class="panel table-panel">
+          <div class="current-version" id="current-version">No version selected</div>
           <div class="table-toolbar">
             <input id="search-input" type="text" placeholder="Search full name…" class="search-input" />
             <label class="select-all-wrap">
@@ -134,14 +150,19 @@
             <button id="verify-btn" class="btn" disabled title="Check selected downloaded files against Broadcom's published size and SHA-256">Verify selected</button>
             <button id="delete-btn" class="btn btn-danger" disabled>Delete selected</button>
           </div>
+          <div id="listing-meta" class="listing-meta hidden">
+            <span id="listing-meta-pill" class="listing-pill">Cached</span>
+            <span id="listing-meta-text"></span>
+            <button id="refresh-listing-btn" class="btn btn-ghost btn-small" title="Ask Broadcom for this release's list again (waits for any running download)">Refresh list</button>
+          </div>
           <div class="table-wrap">
             <table id="binaries-table">
               <thead>
                 <tr>
                   <th></th>
                   <th id="sort-component_full_name" class="sortable">Full name<span class="sort-indicator"></span></th>
-                  <th>Version</th>
-                  <th>Type</th>
+                  <th id="sort-version" class="sortable">Version<span class="sort-indicator"></span></th>
+                  <th id="sort-type" class="sortable"><span id="th-type">Type</span><span class="sort-indicator"></span></th>
                   <th id="sort-release_date" class="sortable">Release date<span class="sort-indicator"></span></th>
                   <th id="sort-size" class="sortable">Size<span class="sort-indicator"></span></th>
                   <th id="sort-downloaded" class="sortable">Downloaded<span class="sort-indicator"></span></th>
@@ -221,9 +242,11 @@
 
         <h2 style="margin-top:1.5rem">Scheduled refresh</h2>
         <p class="hint">
-          Automatically re-scans the depot for new releases on a schedule, so the list is
-          already warm the next time you open the app. Disabled by default. Times use the
-          server's own clock (currently <span id="schedule-server-time">–</span>).
+          Re-scans for new releases and re-lists every release, SKU and type (Install, Patch and
+          the OCI artifacts), so browsing stays instant and current. On by default, weekly on
+          Sunday at 03:00. Between runs, lists come from this cache (each table shows when it was
+          listed and has its own Refresh list). Times use the server's own clock (currently
+          <span id="schedule-server-time">–</span>).
         </p>
         <label class="checkbox-row">
           <input type="checkbox" id="schedule-enabled-input" />
@@ -254,6 +277,19 @@
         <div id="schedule-status" class="meta"></div>
         <div class="modal-actions">
           <button id="schedule-save-btn" class="btn btn-primary">Save schedule</button>
+          <button id="cache-refresh-btn" class="btn" title="Re-scan releases and re-list everything now, the same job as the schedule">Full refresh now</button>
+        </div>
+        <div id="cache-status" class="meta"></div>
+
+        <h3 style="margin-top:1rem">Releases to cache</h3>
+        <p class="hint">
+          The boot fill, the schedule and Full refresh only list the ticked releases. An unticked
+          release still works: it is listed (and then cached) the first time you open it, and
+          its Refresh list button still works. Older lines such as 5.x are unticked by default.
+        </p>
+        <div id="cache-releases" class="cache-releases"></div>
+        <div class="modal-actions">
+          <button id="cache-releases-save-btn" class="btn btn-primary">Save</button>
         </div>
 
         <h2 style="margin-top:1.5rem">Colors</h2>
@@ -338,9 +374,11 @@
         </div>
       </div>
 
-      <div id="downloads-view" class="content-view view-panel hidden">
-        <h2>Downloads</h2>
-        <p class="hint">Current and past download jobs, newest first.</p>
+      <div id="downloads-view" class="content-view view-panel downloads-view hidden">
+        <div class="downloads-head">
+          <h2>Downloads</h2>
+          <span id="downloads-summary" class="meta"></span>
+        </div>
         <div id="downloads-list" class="downloads-list">
           <div class="hint">Loading…</div>
         </div>
@@ -376,6 +414,18 @@
       <pre id="download-log" class="log-pre"></pre>
       <div class="modal-actions">
         <button id="download-close-btn" class="btn btn-primary">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="confirm-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="confirm-title">
+    <div class="modal-box modal-box-confirm">
+      <h2 id="confirm-title"></h2>
+      <p id="confirm-message" class="confirm-message"></p>
+      <div class="modal-actions">
+        <span class="spacer"></span>
+        <button id="confirm-cancel-btn" class="btn">Cancel</button>
+        <button id="confirm-ok-btn" class="btn btn-primary"></button>
       </div>
     </div>
   </div>

@@ -1,11 +1,12 @@
+const fs = require('fs');
 const { runCli } = require('./cliRunner');
 const { parseTable } = require('./tableParser');
-const { cliAtLeast } = require('./cliVersion');
+const { cliAtLeast, getCliVersion, invalidate: invalidateCliVersion } = require('./cliVersion');
 const {
   TOKEN_FILE,
   RELEASE_SCAN_START,
   LEGACY_RELEASE_VERSIONS,
-  RELEASE_CACHE_TTL_MS,
+  RELEASE_CACHE_FILE,
 } = require('./config');
 
 // SDDC_MANAGER_VCF's own component version tracks the VCF release version
@@ -16,7 +17,9 @@ const {
 // next time the cache refreshes.
 const ANCHOR_COMPONENT = 'SDDC_MANAGER_VCF';
 
-let cache = null; // { fetchedAt, releases }
+// { fetchedAt, releases } - persisted under TOKEN_DIR so a restart doesn't
+// force a re-scan (which would queue behind any download already running).
+let cache = loadFromDisk();
 let inflight = null;
 
 function versionSortKey(v) {
@@ -206,29 +209,101 @@ async function scanViaReleasesList() {
   return groupIntoFamilies(groups);
 }
 
+// Returns { releases, degraded }. `degraded` means we could not use the
+// `releases list` path on a CLI that should support it (version check failed,
+// or the call itself failed) and fell back to the anchor scan, which on
+// 9.1.1+ only ever sees the newest release line. A degraded tree must never
+// replace or become the cached one - there is no TTL (1.5.2.1), so it would
+// stay until someone pressed Refresh. Seen live on 1.5.2.2's first start: the
+// sidebar showed only 9.1.2 + 5.x.
 async function scanAllReleases() {
-  if (await cliAtLeast(RELEASES_LIST_MIN_CLI)) {
-    try {
-      return await scanViaReleasesList();
-    } catch (err) {
-      // fall through to the anchor scan
+  let degraded = false;
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    if (attempt === 2) invalidateCliVersion(); // a failed --version is cached ~30s; don't let it doom the retry
+    if (await cliAtLeast(RELEASES_LIST_MIN_CLI)) {
+      try {
+        return { releases: await scanViaReleasesList(), degraded: false };
+      } catch (err) {
+        console.error(`releases list failed (attempt ${attempt}):`, err && err.message);
+        degraded = true;
+      }
+    } else if ((await getCliVersion()) === null) {
+      console.error(`CLI version check failed (attempt ${attempt})`);
+      degraded = true; // version unknown, not "old CLI"
+    } else {
+      degraded = false; // genuinely an old CLI: the anchor scan is the right path
+      break;
     }
   }
 
   const [dynamic, legacy] = await Promise.all([scanReleases(), scanLegacyReleases()]);
-  return groupIntoFamilies([...dynamic, ...legacy]);
+  return { releases: groupIntoFamilies([...dynamic, ...legacy]), degraded };
 }
 
+// --- Sanity check on a scan result -------------------------------------------
+// Path-independent: whatever produced the tree, does it look like a real one?
+// Release lines never disappear from Broadcom's catalog, and VCF 9's first
+// line (9.0.0) always exists, so a tree that lost lines we already had - or
+// has none of 9.0.0 - is a bad scan, not news. Returns a reason string, or
+// null when the tree looks fine.
+const MIN_EXPECTED_BUCKET = '9.0.0';
+
+function bucketsOf(tree) {
+  const out = new Set();
+  for (const fam of tree || []) for (const g of fam.groups || []) out.add(g.bucket);
+  return out;
+}
+
+function assessTree(tree, previous) {
+  const have = bucketsOf(tree);
+  if (have.size === 0) return 'scan returned no releases';
+  if (previous) {
+    const missing = [...bucketsOf(previous.releases)].filter((b) => !have.has(b));
+    if (missing.length) return `missing release lines already known: ${missing.join(', ')}`;
+  } else if (!have.has(MIN_EXPECTED_BUCKET)) {
+    return `no ${MIN_EXPECTED_BUCKET} release line`;
+  }
+  return null;
+}
+
+function loadFromDisk() {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(RELEASE_CACHE_FILE, 'utf8'));
+    return parsed && Array.isArray(parsed.releases) ? parsed : null;
+  } catch (err) {
+    return null;
+  }
+}
+
+function persist() {
+  try {
+    fs.writeFileSync(RELEASE_CACHE_FILE, JSON.stringify(cache));
+  } catch (err) {
+    // best-effort - costs one re-scan after a restart, nothing more
+  }
+}
+
+// No TTL: the cached tree is served until a manual Refresh or the scheduled
+// refresh (lib/refreshScheduler.js) replaces it. An automatic re-scan would
+// queue behind a running download on the CLI lock and freeze the sidebar.
 async function getReleases({ forceRefresh = false } = {}) {
-  const fresh = cache && Date.now() - cache.fetchedAt < RELEASE_CACHE_TTL_MS;
-  if (fresh && !forceRefresh) {
+  if (cache && !forceRefresh) {
     return { releases: cache.releases, fetchedAt: cache.fetchedAt, cached: true };
   }
 
   if (!inflight) {
     inflight = scanAllReleases()
-      .then((releases) => {
-        cache = { releases, fetchedAt: Date.now() };
+      .then(({ releases, degraded }) => {
+        const fetched = { releases, fetchedAt: Date.now() };
+        const reason = degraded ? 'fell back to the anchor scan' : assessTree(releases, cache);
+        if (reason) {
+          // Never cache a result we don't trust. Keep any good cached tree;
+          // with none, serve this one uncached so the next request retries.
+          console.error(`release scan rejected (${reason}); keeping ${cache ? 'cached tree' : 'nothing cached'}`);
+          return { ...(cache || fetched), degraded: true };
+        }
+        cache = fetched;
+        persist();
         return cache;
       })
       .finally(() => {
@@ -237,7 +312,12 @@ async function getReleases({ forceRefresh = false } = {}) {
   }
 
   const result = await inflight;
-  return { releases: result.releases, fetchedAt: result.fetchedAt, cached: false };
+  return {
+    releases: result.releases,
+    fetchedAt: result.fetchedAt,
+    cached: false,
+    ...(result.degraded ? { degraded: true } : {}),
+  };
 }
 
 module.exports = { getReleases };

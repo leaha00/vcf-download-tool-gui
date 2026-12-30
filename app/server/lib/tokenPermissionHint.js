@@ -21,6 +21,6 @@ const PERMISSION_HINT = 'This usually means /data/token still has files owned by
   + "it persists (e.g. under Kubernetes, where nothing here ever runs as root), fix ownership "
   + 'once from outside the container: `docker run --rm -v <your-token-volume>:/data/token busybox '
   + 'chown -R 1500:1500 /data/token` (or the equivalent one-off Kubernetes Job against the same '
-  + 'PVC). See README.md "Upgrading from before v1.5.1.3".';
+  + 'PVC). See README.md "Upgrading from v1.5.1 or earlier".';
 
 module.exports = { isPermissionError, PERMISSION_HINT };

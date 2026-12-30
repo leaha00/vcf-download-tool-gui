@@ -3,6 +3,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { CLI_BIN, TOKEN_FILE, XDG_DATA_HOME } = require('./config');
+const { cliSpawnArgs } = require('./depotUmask');
 const { isPermissionError, PERMISSION_HINT } = require('./tokenPermissionHint');
 
 function launchFailureMessage(err) {
@@ -86,7 +87,7 @@ async function runCli(args, { timeoutMs = 120000, requireToken = true, ceip = tr
 
   try {
     return await new Promise((resolve, reject) => {
-      const child = spawn(CLI_BIN, fullArgs, {
+      const child = spawn(...cliSpawnArgs(fullArgs), {
         cwd,
         env: cliEnv,
         stdio: ['ignore', 'pipe', 'pipe'],
@@ -133,7 +134,7 @@ async function streamCli(args, onLine) {
   const release = await acquireCliLock();
   const { dir: cwd, cleanup } = scratchDir();
 
-  const child = spawn(CLI_BIN, fullArgs, {
+  const child = spawn(...cliSpawnArgs(fullArgs), {
     cwd,
     env: cliEnv,
     stdio: ['ignore', 'pipe', 'pipe'],

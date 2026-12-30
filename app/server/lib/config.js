@@ -54,13 +54,19 @@ const RELEASE_SCAN_START = '9.0';
 // releaseCache.js reverses this when building the newest-first release list.
 const LEGACY_RELEASE_VERSIONS = ['5.0', '5.1', '5.2'];
 
-// How long a discovered release list is cached in memory before a fresh
-// scan is triggered automatically (in addition to the manual refresh button).
-const RELEASE_CACHE_TTL_MS = Number(process.env.RELEASE_CACHE_TTL_MS || 15 * 60 * 1000);
+// Persisted caches, so browsing never has to wait on the CLI (which a
+// running download holds - see cliRunner.js's lock). The release tree and
+// every per-release listing the GUI has shown are kept until a manual
+// Refresh or the scheduled refresh replaces them - there is no TTL, since
+// any automatic re-scan would queue behind a multi-hour download. See
+// lib/releaseCache.js and lib/listingCache.js.
+const RELEASE_CACHE_FILE = path.join(TOKEN_DIR, 'release-cache.json');
+const LISTING_CACHE_FILE = path.join(TOKEN_DIR, 'listing-cache.json');
 
 // User-configured schedule (disabled by default) for triggering a force
 // refresh of the release scan in the background - see lib/refreshScheduler.js.
 const SCHEDULE_FILE = path.join(TOKEN_DIR, 'refresh-schedule.json');
+const CACHE_SETTINGS_FILE = path.join(TOKEN_DIR, 'cache-settings.json');
 
 const PORT = Number(process.env.PORT || 8080);
 
@@ -91,8 +97,10 @@ module.exports = {
   DOWNLOAD_LOGS_DIR,
   RELEASE_SCAN_START,
   LEGACY_RELEASE_VERSIONS,
-  RELEASE_CACHE_TTL_MS,
+  RELEASE_CACHE_FILE,
+  LISTING_CACHE_FILE,
   SCHEDULE_FILE,
+  CACHE_SETTINGS_FILE,
   PORT,
   INTERNAL_PORT,
   APP_VERSION: pkgVersion,

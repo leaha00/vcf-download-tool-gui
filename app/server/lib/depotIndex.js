@@ -139,12 +139,26 @@ function matchesVersion(filename, vcfVersion) {
   }
 }
 
+// The version prefixes a row's files can carry. Normally the first 4 parts ("9.1.0.0"). NSX_ALB (Avi) is the odd one: the catalog
+// says "32.1.5.25903502" (release + catalog build id) but the file is "controller-32.1.5-9065.ova", with a different, short
+// build number - so when the 4th part is a catalog build id (6+ digits) the 3-part release is accepted too. matchesVersion's
+// separator rule still stops "32.1.5" matching "32.1.50".
+function versionKeys(version) {
+  const parts = String(version || '').split('.');
+  const keys = [parts.slice(0, 4).join('.')];
+  if (parts.length >= 4 && /^\d{6,}$/.test(parts[3])) keys.push(parts.slice(0, 3).join('.'));
+  return keys;
+}
+
+function matchesRow(filename, version) {
+  return versionKeys(version).some((k) => matchesVersion(filename, k));
+}
+
 function isDownloaded(index, component, version, type) {
   if (!version) return false;
   const files = index.byComponent.get(component);
   if (!files || files.length === 0) return false;
-  const vcfVersion = version.split('.').slice(0, 4).join('.');
-  const candidates = files.filter((f) => matchesVersion(f, vcfVersion));
+  const candidates = files.filter((f) => matchesRow(f, version));
   return candidates.some((f) => !isExcludedFor(component, type, f));
 }
 
@@ -156,10 +170,9 @@ function isIncomplete(index, component, version, type) {
   if (!version || !index.shortFiles || index.shortFiles.size === 0) return false;
   const files = index.byComponent.get(component);
   if (!files) return false;
-  const vcfVersion = version.split('.').slice(0, 4).join('.');
   return files.some(
     (f) =>
-      matchesVersion(f, vcfVersion) &&
+      matchesRow(f, version) &&
       !isExcludedFor(component, type, f) &&
       index.shortFiles.has(`${component}/${f}`)
   );
@@ -169,12 +182,11 @@ function isIncomplete(index, component, version, type) {
 // filtered) - what integrity verification and delete both operate on.
 function filesFor(index, component, version, type) {
   const files = index.byComponent.get(component) || [];
-  const vcfVersion = String(version || '').split('.').slice(0, 4).join('.');
-  return files.filter((f) => matchesVersion(f, vcfVersion) && !isExcludedFor(component, type, f));
+  return files.filter((f) => matchesRow(f, version) && !isExcludedFor(component, type, f));
 }
 
 function invalidate() {
   cache = null;
 }
 
-module.exports = { getIndex, isDownloaded, isIncomplete, filesFor, invalidate, matchesVersion, isExcludedFor, COMP_ROOT };
+module.exports = { getIndex, isDownloaded, isIncomplete, filesFor, invalidate, matchesVersion, matchesRow, isExcludedFor, COMP_ROOT };

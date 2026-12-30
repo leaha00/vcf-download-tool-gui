@@ -40,9 +40,13 @@ function persist() {
   }
 }
 
-function createJob(binaries) {
+// meta.mode / meta.label are display-only (the Downloads page's job title,
+// e.g. "9.1.2 · Patch"); jobs from before 1.5.2.1 simply don't have them.
+function createJob(binaries, meta = {}) {
   const job = {
     id: crypto.randomUUID(),
+    mode: meta.mode || 'binaries',
+    label: meta.label || '',
     status: 'running',
     exitCode: null,
     startedAt: Date.now(),
@@ -72,7 +76,34 @@ function listJobs() {
   return jobs;
 }
 
-function updateBinaryStatus(jobId, binaryId, { status, percent }) {
+// Timing for the Downloads page's rate/ETA/duration readouts. `bytes` is the
+// item's cumulative bytes so far (from the CLI's progress lines):
+//   startedAt - first progress line; lastAt - latest one (≈ finish time for
+//   a done item, since the CLI only reports "done" for the whole batch)
+//   bytesDone, rateBps - smoothed transfer rate (EMA), bytes/second
+const RATE_SMOOTHING = 0.3; // weight of the newest sample
+// Used for both an item (its own bytes) and the whole job (sum of its
+// items' bytes) - the job's rate is measured from its total, so it's right
+// whether the CLI fetches files one at a time or several at once.
+function trackBytes(binary, bytes) {
+  const now = Date.now();
+  if (!binary.startedAt) binary.startedAt = now;
+  if (binary.lastAt) {
+    // The CLI's progress lines back off (2s, 4s ... settling at ~60s), so the
+    // UI needs the longest gap seen to tell "quiet" from "stalled".
+    binary.maxGapMs = Math.max(binary.maxGapMs || 0, now - binary.lastAt);
+    const seconds = (now - binary.lastAt) / 1000;
+    if (seconds < 0.5) return; // too close to the last sample to measure - keep accumulating
+    // A stall (no new bytes) is a zero sample, so the rate decays instead of
+    // freezing at its last good value.
+    const sample = Math.max(0, bytes - (binary.bytesDone || 0)) / seconds;
+    binary.rateBps = binary.rateBps ? binary.rateBps * (1 - RATE_SMOOTHING) + sample * RATE_SMOOTHING : sample;
+  }
+  binary.bytesDone = Math.max(bytes, binary.bytesDone || 0);
+  binary.lastAt = now;
+}
+
+function updateBinaryStatus(jobId, binaryId, { status, percent, bytes }) {
   const job = getJob(jobId);
   if (!job) return;
   const binary = job.binaries.find((b) => b.id === binaryId);
@@ -81,6 +112,10 @@ function updateBinaryStatus(jobId, binaryId, { status, percent }) {
   const statusChanged = status !== undefined && status !== binary.status;
   if (status !== undefined) binary.status = status;
   if (percent !== undefined) binary.percent = percent;
+  if (bytes !== undefined) {
+    trackBytes(binary, bytes);
+    trackBytes(job, job.binaries.reduce((sum, b) => sum + (b.bytesDone || 0), 0));
+  }
 
   // Persist on status transitions only - percent ticks stay in-memory-only
   // to avoid hammering disk every second during a long download.

@@ -1,225 +1,222 @@
 # VCF Download Tool GUI
 
-A web GUI wrapper around Broadcom's `vcf-download-tool`, because it cant 
-just be me who hates the CLI tool, cant remember the commands and wants
-something pretty <3.
+A web GUI for Broadcom's `vcf-download-tool`, because it can't just be me who hates the CLI, can't remember the commands and wants something pretty <3
 
-## ⚠️ Upgrading from v1.5.1 or earlier (Kubernetes)
+You upload the CLI, paste in your activation code, tick what you want and click download, the files land in your depot ready for your offline installs and upgrades
 
-> [!WARNING]
-> ### KUBERNETES USERS: READ THIS BEFORE YOU UPGRADE AN EXISTING INSTALL
->
-> From **v1.5.2** the container no longer runs
-> as root: it runs as a fixed non-root user, **UID/GID 1500:1500**, enforced
-> by the Deployment's `securityContext`. A `vcf-token` PVC created by v1.5.1
-> or earlier is still owned by the old user, so the new pod cannot write to
-> it and **uploading or running the CLI fails with `EACCES` / `EPERM`** until
-> the ownership is corrected. **You must fix the PVC once by hand** (below).
->
-> **Docker / Compose users: no action needed.** The container still starts
-> as root there and corrects the volume's ownership itself on the next start.
-> (The exception is if you force a `user:` on the container - then treat it
-> like Kubernetes.)
+![The Releases page](images/overview.png)
 
-This only concerns the token/CLI volume (`/data/token`). The **depot volume**
-(`/mnt/vcf-depot`) must already permit writes from UID 1500 - if it's an NFS
-export or other shared storage, check that it does.
+## What It Does
 
-**Why:** v1.5.2 moved to a fixed, capability-less non-root UID/GID so the
-image satisfies Kubernetes' Pod Security "restricted" profile. Because the
-runtime forces that UID before the image's entrypoint runs, the entrypoint
-never runs as root under Kubernetes and so can't repair an old PVC's
-ownership the way it does on plain Docker/Compose.
+- Lists every VCF 9 release, and 5.x, for both VCF and VVF, split into Install and Patch
+- Shows what you already have on the depot, and how much space you have left
+- Downloads, verifies and deletes files without going near a terminal
+- Grabs the extras too, VKR, Supervisor, VKS, DSM, the VCF CLI, and ESX images with vendor add-ons
+- Shows download speed, time remaining and a history of what you've pulled down
+- Remembers the lists, so browsing is instant, even while something is downloading
+- Lets you pick your own colours, one of my favourites
 
-**Fix, once:** run a throwaway privileged pod or Job against the same PVC,
-e.g. with the equivalent of:
+## What's New In 1.6.0
 
-```
-chown -R 1500:1500 /data/token
-```
+If you're coming from 1.5.2, quite a lot has changed
 
-for example a one-off Kubernetes `Job` using a `busybox` image that mounts
-the `vcf-token` PVC at `/data/token` and runs that command as root. This
-never needs to touch the app's own Deployment or its security context.
-(Depending on your storage driver, the Deployment's `fsGroup: 1500` may
-already fix the ownership for you; if the CLI upload works, you're done.)
+- **A new look**, everything you pick is now in the top bar, and it's dark mode only
+- **Supplemental Downloads**, the OCI artifacts and ESX now have their own page, rather than being buried in the Type dropdown
+- **Cached lists**, no more staring at a blank table while the CLI thinks about it
+- **Scheduled refresh**, on by default, Sundays at 03:00
+- **A much better Downloads page**, with speed, ETA and how long everything took
+- **Downloaded detection** now works for VKR, Supervisor, the VCF CLI and Avi
+- **Sensible file permissions**, the app no longer sets your whole depot to `777`, see [File Permissions](#file-permissions)
 
-# VCF CLI Support
-The following versions of the CLI were tested and work
+## What You'll Need
+
+- Docker with Compose, or a Kubernetes cluster
+- The VCF Download Tool from the Broadcom portal, the `.tar.gz`, don't extract it
+- A Broadcom login that can generate an activation code
+- Somewhere to put the files, a full set gets big fast, I use NFS as my offline depot mounts the same share
+- Outbound access to `dl.broadcom.com`, and for the OCI artifacts, `eapi.broadcom.com` and `vcf.packages.broadcom.com`
+
+I've tested it with these CLI versions
 
 - 9.1.0.0100
 - 9.1.0.0400
 - 9.1.1.0
+- 9.1.2.0
 
-# Features
+You'll want 9.1.1 or newer to get the OCI artifacts
 
-- Turns the VCF download tool from Broadcom into an easy to use GUI application
-- Easily generate an ID with a ready to use link for depot registration at vcf.broadcom.com
-- Upload your own CLI, easily upgrades or adds CLIs from the UI
-- Colour customisation - One of my favourites
-- Shows downloaded files on the depot volume * Should work properly
-- Shows disk usage for the downloads volume
-- Containerised platform - Tested with docker, should work on K8S
-- Delete files on the depot volume
-- Filtered by versions
-- CLI version displayed in the GUI
-- Searchable downloads list
-- Filter by patch/upgrade files and install files
-- CLI 9.1.1+: download OCI artifacts (VKR, Supervisor, VKS, DSM, ...) via the
-  new `artifacts` command, straight from the Type dropdown
-- Order by release date, size and downloaded columns
-- Log visibility
-- ESX type: download ESXi base images, IOVP drivers, vendor add-ons and VMware Tools via `esx download`, for the ESXi platform lines you tick in the GUI
-- Integrity checking: downloads are verified against Broadcom's published size and SHA-256 (from the depot's own product version catalog) after every download, truncated files show as **Incomplete**, and **Verify selected** re-checks files already on the depot
+## Running It With Docker
 
-## Pictures
+Grab [docker-compose.yml](docker-compose.yml) and change the `vcf-depot` volume to point at your own storage, mine points at my NAS, as an example
 
-![Overview](images/overview.png)
-
-![Settings](images/settings.png)
-
-![Downloads history](images/downloads-history.png)
-
-## Running
-
-`docker-compose.yml` contains a default port binding and two key volumes,
-the default yaml has a data directory for storing the download token when
-generated, and the CLI tool which can be added and updated in the GUI.  
-There is also a mount for the download data, you can have this attached
-to whatever you want, I use NFS as my offline depot also mounts it,
-I have included my default but you can change this out for anything that
-works for you. The container runs as a fixed non-root user (UID/GID 1500) —
-if you point the depot mount at an NFS export, it needs to already permit
-writes from that UID (or just be world-writable, which is the common case).
-```
-services:
-  vcf-download-tool-gui:
-    image: ghcr.io/leaha00/vcf-download-tool-gui:latest
-    container_name: vcf-download-tool-gui
-    restart: unless-stopped
-    ports:
-      - "8080:8080"
-    volumes:
-      # Also where the CLI itself lives once you upload it through the GUI's
-      # "Upload CLI" button - see README.md "Bring your own CLI". No
-      # separate volume needed for it.
-      - vcf-token:/data/token
-      - vcf-depot:/mnt/vcf-depot
-    environment:
-      PORT: "8080"
-
+```yaml
 volumes:
-  # Local, container-host-backed volume for the activation code - kept
-  # separate from the depot store on purpose.
-  vcf-token:
-    driver: local
-
-  # NFS-backed volume for downloaded binaries. Requires nfs-common (or
-  # equivalent) on the Docker host so the local volume driver can mount it.
   vcf-depot:
     driver: local
     driver_opts:
       type: nfs
       o: "addr=192.168.1.4,nolock,soft,rw"
       device: ":/mnt/Sol/General/vcf-depot"
+```
 
-```
-```
+For NFS you'll need `nfs-common`, or your distro's version of it, on the Docker host
+
+Then start it up
+
+```bash
 docker compose up -d
 ```
 
-This starts the GUI on `http://localhost:8080` with:
+And head to `http://<your-docker-host>:8081`
 
-- `vcf-token` (local Docker volume) — holds the activation code, the
-  per-installation "software depot ID", and (since v1.3.0) the CLI itself
-  once you upload it. Kept separate from the downloaded binaries on purpose.
-- `vcf-depot` (NFS volume) — eg `192.168.1.4:/mnt/Sol/General/vcf-depot`, where
-  downloaded binaries land. Requires `nfs-common` (or equivalent) on the
-  Docker host so the `local` volume driver can mount it, and `nfsvers=3`
-  (this share doesn't answer on v4).
+There are two volumes
 
-## Bring your own CLI
+- `vcf-token`, your activation code, depot ID, the CLI, the cached lists and the download history
+- `vcf-depot`, the downloaded files
 
-This image doesn't and won't ever bundle Broadcom's `vcf-download-tool` -
-every file in it is headed `Copyright ... Broadcom Confidential`, so it's not
-ours to redistribute. There's no bind mount for it either - upload it
-straight through the GUI instead:
+The memory limit is set to 1GB with a 768MB heap for the CLI, newer CLIs are hungry, if yours runs out of memory mid download, raise both `mem_limit` and `CLI_JAVA_TOOL_OPTIONS`
 
-1. Download the CLI yourself from the Broadcom portal (you need this
-   regardless - it's the same login the activation code comes from). Don't
-   extract it - keep the `.tar.gz` as-is.
-2. In the GUI, click **Upload CLI** (top right) and choose that file.
+## Running It On Kubernetes
 
-It's extracted into the `vcf-token` volume, validated (the extracted CLI has
-to actually run `--version` successfully before anything is swapped into
-place), and used from there - no host filesystem access, no bind mount, no
-`docker-compose.yml` changes, and it works identically in Kubernetes with
-just a PVC for `/data/token` (no second PV needed for the CLI). Uploading
-again later (a new Broadcom release) replaces the installed copy the same
-way; the previous one is kept as a one-generation backup rather than
-deleted outright.
+The manifests are in [k8s/generic](k8s/generic), before you apply them, change the NFS server and path on the PersistentVolume to your own
 
+```bash
+kubectl apply -k k8s/generic/ -n <namespace>
+```
 
+This gives you a LoadBalancer Service on port 80 for the GUI
 
-## First-time setup
+The pod runs as a non root user, `1500:1500`, and meets the restricted Pod Security profile, so your share needs to let that user write to it
 
-Open the GUI and click **Settings**:
+## Setting It Up
 
-1. **Software depot ID** — the CLI ties every activation code to a
-   per-installation UUID that has to be registered on the Broadcom portal.
-   If you've used the CLI before (e.g. on the host), paste that same ID in
-   under "Current ID" rather than generating a new one — a freshly generated
-   ID won't be registered against your existing activation code and auth
-   will fail. Otherwise, click "Generate a new one instead" and follow the
-   registration link it gives you - wait a min for the link to appear.
-2. **Activation code** — paste the code from the Broadcom download portal
-   and save. It's written to `/data/token/activation-code.txt` inside the
-   `vcf-token` volume.
+Click **Settings**, and work down the page
 
-## Using it
+![The Settings page](images/settings.png)
 
-- **Releases** panel discovers every 9.0+ VCF version dynamically by querying
-  the depot with an open-ended range (`--vcf-version=9.0..`) and grouping by
-  major.minor.patch family. New releases show up automatically the next time
-  the cache refreshes (15 min TTL, or hit **Refresh**) — no code changes
-  needed. Pre-9.0 releases (5.0, 5.1, 5.2) are listed too, but hardcoded
-  rather than discovered — the depot has no component whose version tracks
-  the release version for that older line the way it does from 9.0 on, so
-  there's nothing to scan. That product line is done shipping new releases,
-  so this isn't expected to need updates.
-- **Manual version** input lets you query an arbitrary VCF version directly.
-- Pick SKU (VCF/VVF) and Type, select rows by checkbox, then **Download
-  selected**. Progress streams live via Server-Sent Events.
-- The **Type** dropdown adapts to the installed CLI:
-  - **CLI < 9.1.1** — `Install + Upgrade` / `Install` / `Upgrade`, unchanged.
-  - **CLI ≥ 9.1.1** — `Install` (default) / `Patch`. The combined
-    "Install + Upgrade" option is dropped, and an **OCI artifacts** group is
-    added: `vSphere Kubernetes Releases (VKR)` plus the six `artifacts`
-    categories (`SUPERVISOR`, `VKS`, `SUPERVISOR_SERVICE`, `VCF_CLI`,
-    `VCF_SERVICE`, `DSM`). Picking one lists that content via the CLI's new
-    `artifacts list`; **Download selected** runs `artifacts download` once
-    per selected row (`--component-version=<v>` with the matching
-    `--category`/`--component`) into the same depot store. **Downloaded**
-    state is detected per component (`<depot>/PROD/COMP/<COMPONENT>/`):
-    `✓ Downloaded` once the manifests and — for OCI components — the
-    `<bundle>.tar` are all present, `Partial` while the `imgpkg` pull is
-    incomplete or was interrupted. **Delete selected** works for artifacts
-    too (removes that component-version's files + `*-images` dir).
-    The OCI-image half of an artifact download runs `imgpkg` against
-    `vcf.packages.broadcom.com` (token from `eapi.broadcom.com`) — both must
-    be reachable from the container, on top of the usual `dl.broadcom.com`.
-    The GUI shows no per-file progress for the `imgpkg` phase, so a large
-    pull can look idle while it works — check the job log.
-- The bar in the top center shows the depot store's disk usage (via
-  `fs.statfs` on `DEPOT_DIR`), refreshing every 30s normally and every 3s
-  while a download is active.
-- The SKU/Type/Frequency dropdowns are custom widgets, not native
-  `<select>`s — Chromium mispositions a native `<select>` popup when the app
-  is embedded in the vcf-lab-toolkit iframe. The real `<select>` is still in
-  the page (hidden) as the value source.
+### 1 - Upload The CLI
 
-Note: the CLI only reliably supports exact version pinning for GA releases
-(`a.b.c.0`); async patch builds (`a.b.c.0100`, `.0200`, ...) return nothing
-when queried exactly even though they show up fine in the family listing.
-The backend detects this and automatically falls back to the full
-`a.b.c.x` family query, with a toast explaining what happened.
+Choose the `.tar.gz` you downloaded from Broadcom and click **Upload & install**
+
+It gets checked before it replaces anything, so a bad upload won't break a working one, when a new version comes out, just upload it the same way
+
+### 2 - Software Depot ID
+
+Your activation code is tied to a depot ID
+
+If you've used the CLI before, paste your existing ID in and click **Use this ID**, a new one won't work with an old code
+
+If not, click **Generate a new one instead**, give it a minute, and follow the registration link it gives you
+
+### 3 - Activation Code
+
+Paste the code from the Broadcom portal and click **Save**, that's it, the releases will start to appear on the left
+
+The first time round it lists everything in the background, this takes a while, 20-40 minutes for me, you can use the GUI while it does
+
+## Downloading Things
+
+Pick a release on the left, choose your SKU and Type in the top bar, tick what you want and click **Download selected**
+
+Anything you already have is highlighted and marked as Downloaded, you can search by name, and click a column heading to sort
+
+On CLI 9.1.1 and newer the types are **Install** and **Patch**, on older ones you get **Install + Upgrade**, **Install** and **Upgrade**
+
+### Supplemental Downloads
+
+This is the stuff that isn't really tied to one release, pick what you're after from the **Content** dropdown
+
+- vSphere Kubernetes Releases (VKR)
+- vSphere Supervisor
+- vSphere Kubernetes Service (VKS)
+- Supervisor Services
+- VCF CLI and plugins
+- VCF Services
+- Data Services Manager (DSM)
+- ESX base images, drivers, vendor add-ons and VMware Tools, for ESX 8.0 and newer
+
+![Supplemental Downloads showing the Kubernetes releases](images/supplemental.png)
+
+Each item is listed once, and the **Listed for release** column shows which VCF releases it belongs to
+
+Its worth noting, the CLI gives no progress for the image part of these downloads, so a big one can look stuck when it isn't, the log will tell you what it's up to
+
+### The Downloads Page
+
+While something is running you get the progress, speed, time taken and ETA, broken down per file, and everything you've downloaded before is underneath
+
+![The Downloads page](images/downloads-history.png)
+
+The CLI only does one thing at a time, so a second download waits its turn
+
+### Checking Your Files
+
+Every binary is checked against Broadcom's published size and SHA-256 once it's downloaded
+
+If a file is cut short, it shows as **Incomplete**, delete it and download it again, you can also tick files you already have and click **Verify selected**
+
+Files that aren't in Broadcom's catalogue, like old ISOs you've copied in yourself, are left alone, and the OCI artifacts and ESX depot aren't covered by this check
+
+## Keeping The Lists Up To Date
+
+The CLI is slow, so the lists are saved after the first time, each table tells you when it was listed
+
+- **Refresh**, on the left, looks for new releases
+- **Refresh list**, above a table, updates just that one
+- **Full refresh now**, in Settings, does the lot
+
+There's also a scheduled refresh, and you can choose which releases it covers, 5.x is left out by default as it's not going to change much
+
+![Scheduled refresh settings](images/scheduled-refresh.png)
+
+The times use the server's clock, which is normally UTC
+
+## File Permissions
+
+The app doesn't touch the permissions on anything already in your depot
+
+New files copy the permissions of the top depot folder, so if you want to change what you get, change that folder
+
+| Depot Folder | New Files | New Folders |
+|---|---|---|
+| `777` | `666` | `777` |
+| `775` | `664` | `775` |
+| `755` | `644` | `755` |
+| `700` | `600` | `700` |
+
+New files are owned by user `1500`, if you need them owned by someone else, set a mapall user on the NFS export, or use an inheriting ACL
+
+## Upgrading
+
+For Docker, pull the new image and start it again
+
+```bash
+docker compose pull
+```
+
+```bash
+docker compose up -d
+```
+
+For Kubernetes, update the image tag and apply the manifests again
+
+### Kubernetes Users Coming From 1.5.1 Or Older
+
+> [!WARNING]
+> Read this before you upgrade, or the CLI upload will fail with `EACCES` or `EPERM`
+
+From 1.5.2 the container no longer runs as root, so an older `vcf-token` PVC is still owned by the wrong user
+
+The `fsGroup` in the manifest may sort this for you, depending on your storage, if not, run this once, as root, from a temporary pod or Job with the PVC mounted
+
+```bash
+chown -R 1500:1500 /data/token
+```
+
+Docker users don't need to do anything, unless you've forced a `user:` on the container
+
+## Good To Know
+
+- There's **no login** on the GUI, anyone who can reach it can use it, so keep it on a network you trust
+- The **Logs** page shows the CLI's own logs, handy when something fails
+- This isn't a Broadcom product, and isn't supported by them
